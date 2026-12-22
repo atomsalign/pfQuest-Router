@@ -1,5 +1,12 @@
 # pfQuest-Router
 
+## Changes in this fork
+
+- Waypoints count as reached within 40 yards instead of about 1 map unit. Set it with `/pfr arrive <yards>`. Debug mode shows the distance in yards.
+- On the minimap, waypoints show as dotted rings instead of filled dots, so the yellow herb and ore tracking dots stay visible. The ring around your next waypoint shows the real arrival range.
+- Works with the round shape of MinimapHUD.
+
+
 An extension for [pfQuest](https://github.com/brues-code/pfQuest) that turns the spawn points of a database search into a closed loop and guides you around it with the pfQuest arrow, over and over. Made for grinding mobs, herbs, ore or anything else pfQuest can put on the map.
 
 <img width="797" height="439" alt="WoW_Modernized_09-10-26 (2)" src="https://github.com/user-attachments/assets/b8826262-2743-4e2d-9116-1d65685ca13c" />
@@ -57,6 +64,7 @@ Saved routes are shared by all characters on the account. Loading a route draws 
 | `/pfr reverse` | Walk the loop in the other direction |
 | `/pfr minimap` | Toggle drawing the route on the minimap (default on) |
 | `/pfr debug` | Toggle debug mode: explain every waypoint change in chat (default off) |
+| `/pfr arrive <yards>` | How close you must get before the route moves on (default 40) |
 | `/pfr radius <n>` | Merge spawns closer than `<n>` map units into one waypoint (default 2) |
 
 `/router` is an alias for `/pfr`.
@@ -85,7 +93,7 @@ pfQuest Router: Waypoint removed - Forest Boar in Hillsbrad Foothills: 11 spawns
 
 - **Waypoints:** spawn points within the merge radius of each other are combined into a single waypoint. Use `/pfr radius 0` for one waypoint per spawn.
 - **Loop:** waypoints are ordered into a short closed loop (nearest neighbour, then 2-opt), starting at the one nearest to you.
-- **Advancing:** a waypoint counts as done only when you are within half the radius of it (1 map unit by default). Coming near it, or near a later waypoint on the way, never skips ahead, so the loop is walked strictly in order. Use `/pfr next` or left-click a waypoint to skip manually.
+- **Advancing:** a waypoint counts as done when you are within the arrival range of it (40 yards by default, `/pfr arrive <yards>`). Coming near it, or near a later waypoint on the way, never skips ahead, so the loop is walked strictly in order. Use `/pfr next` or left-click a waypoint to skip manually.
 - **Direction:** the loop is walked in the order it was planned. Use `/pfr reverse` to go the other way round; it continues with the next waypoint in the new direction rather than the one you just left.
 - **Arrow:** the route takes over pfQuest's own arrow, so its position and scale are unchanged. pfQuest gets the arrow back while you are dead or looking at another zone's map.
 

@@ -13,6 +13,9 @@ pfQuestRouter_data = pfQuestRouter_data or {}
 pfQuestRouter_routes = pfQuestRouter_routes or {} -- saved routes, shared by all characters
 
 local DEFAULT_RADIUS = 2 -- map units; spawns closer than this share a waypoint
+-- how close (in yards) you must get to a waypoint before the route moves on.
+-- ~40 yards is about where you can see a herb/ore/mob there, or that it's gone.
+local DEFAULT_ARRIVE = 40
 local TWO_OPT_PASSES = 20
 
 -- active route: { name, zone, raw = { {x,y}, .. }, points = { {x,y}, .. }, cur }
@@ -54,8 +57,29 @@ local function Radius()
   return tonumber(pfQuestRouter_data.radius) or DEFAULT_RADIUS
 end
 
-local function ArrivalRadius()
-  return max(0.5, Radius() / 2)
+local function ArrivalYards()
+  return tonumber(pfQuestRouter_data.arrive) or DEFAULT_ARRIVE
+end
+
+-- distance in yards when pfQuest knows the zone size, else nil
+local function Yards(zone, ax, ay, bx, by)
+  local sizes = pfMap.minimap_sizes and pfMap.minimap_sizes[zone]
+  if not sizes or not sizes[1] or not sizes[2] then
+    return nil
+  end
+  local dx, dy = (ax - bx) / 100 * sizes[1], (ay - by) / 100 * sizes[2]
+  return sqrt(dx * dx + dy * dy)
+end
+
+-- has the player reached waypoint p? returns reached, distance, unit
+local function Arrived(zone, px, py, p)
+  local yards = Yards(zone, px, py, p[1], p[2])
+  if yards then
+    return yards <= ArrivalYards(), yards, "yd"
+  end
+  -- fallback for zones without size data: old map-unit check, but roomier
+  local d = Dist(px, py, p[1], p[2])
+  return d <= max(1.5, ArrivalYards() / 20), d, "map units"
 end
 
 local function CurrentMap()
@@ -528,8 +552,8 @@ router:SetScript("OnUpdate", function()
   -- the way, never skips ahead: spawns need time to come back, so the loop
   -- is walked strictly in order.
   local p = route.points[route.cur]
-  local d = Dist(px, py, p[1], p[2])
-  if d <= ArrivalRadius() then
+  local reached, d, unit = Arrived(route.zone, px, py, p)
+  if reached then
     local from = route.cur
     route.cur = Wrap(route.cur + 1)
     this.visited = p
@@ -538,9 +562,10 @@ router:SetScript("OnUpdate", function()
     local q = route.points[route.cur]
     Debug(
       format(
-        "waypoint %d reached (distance %.1f) -> %d/%d, %.1f away",
+        "waypoint %d reached (%.1f %s) -> %d/%d, %.1f away",
         from,
         d,
+        unit,
         route.cur,
         getn(route.points),
         Dist(px, py, q[1], q[2])
@@ -808,6 +833,19 @@ local function MiniVisible(x, y, pad, w, h, square)
   return sqrt(x * x + y * y) + pad < w / 2
 end
 
+-- dotted ring instead of a filled dot, so pfQuest's own markers (e.g. the
+-- yellow "respawned" dot) stay visible in the middle
+local function MiniRing(cx, cy, radius, dotsize, r, g, b, a, w, h, square)
+  local count = max(8, min(36, floor(2 * pi * radius / 4)))
+  for i = 1, count do
+    local t = (i - 1) / count * 2 * pi
+    local x, y = cx + radius * math.cos(t), cy + radius * math.sin(t)
+    if MiniVisible(x, y, 1, w, h, square) then
+      MiniDot(x, y, dotsize, r, g, b, a)
+    end
+  end
+end
+
 local function DrawMini()
   mused = 0
 
@@ -824,7 +862,16 @@ local function DrawMini()
     -- pixels per map unit
     local xdraw, ydraw = w / (zoom / sizes[1]) / 100, h / (zoom / sizes[2]) / 100
     local square = pfUI.minimap
+    -- MinimapHUD can turn the minimap round while it is active
+    if MinimapHUD_IsActive and MinimapHUD_IsActive() and MinimapHUD_DB then
+      square = not MinimapHUD_DB.round
+    end
     local reach = sqrt(w * w + h * h) / 2
+    -- pixels per yard (zoom = yards across the minimap); the current target's
+    -- ring shows the real arrival range, other waypoints get a small ring
+    local ppy = w / zoom
+    local targetRing = max(6, ArrivalYards() * ppy)
+    local otherRing = 5
 
     local points, n = route.points, getn(route.points)
     for i = 1, n do
@@ -841,9 +888,14 @@ local function DrawMini()
         -- closest approach to the player
         local nearest, span = -(ax * dx + ay * dy) / (len * len), reach / len
 
+        -- leave the inside of both end rings empty
+        local ra = (i == route.cur) and targetRing or otherRing
+        local nb = (i == n and 1 or i + 1)
+        local rb = (nb == route.cur) and targetRing or otherRing
         for step = max(1, ceil((nearest - span) * count)), min(count - 1, floor((nearest + span) * count)) do
           local x, y = ax + dx * step / count, ay + dy * step / count
-          if MiniVisible(x, y, 2, w, h, square) then
+          local fromA, fromB = len * step / count, len * (1 - step / count)
+          if fromA > ra and fromB > rb and MiniVisible(x, y, 2, w, h, square) then
             if hl then
               MiniDot(x, y, 3, 1, 0.8, 0.4, 1)
             else
@@ -853,12 +905,10 @@ local function DrawMini()
         end
       end
 
-      if MiniVisible(ax, ay, 5, w, h, square) then
-        if i == route.cur then
-          MiniDot(ax, ay, 10, 1, 0.8, 0.2, 1)
-        else
-          MiniDot(ax, ay, 7, 0.2, 1, 0.8, 1)
-        end
+      if i == route.cur then
+        MiniRing(ax, ay, targetRing, 3, 1, 0.8, 0.2, 1, w, h, square)
+      elseif MiniVisible(ax, ay, otherRing, w, h, square) then
+        MiniRing(ax, ay, otherRing, 2, 0.2, 1, 0.8, 0.9, w, h, square)
       end
     end
   end
@@ -947,6 +997,9 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
       "|cff33ffcc/pfr|cffffffff radius <n> |cffcccccc - Merge spawns closer than <n> into one waypoint (current: " .. Radius() .. ")"
     )
     DEFAULT_CHAT_FRAME:AddMessage(
+      "|cff33ffcc/pfr|cffffffff arrive <yards> |cffcccccc - How close you must get before moving to the next waypoint (current: " .. ArrivalYards() .. ")"
+    )
+    DEFAULT_CHAT_FRAME:AddMessage(
       "|cff33ffcc/pfr|cffffffff minimap |cffcccccc - Draw the route on the minimap (current: "
         .. (pfQuestRouter_data.minimap == false and "off" or "on")
         .. ")"
@@ -1001,6 +1054,17 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     else
       Delete(rest)
     end
+    return
+  end
+
+  if cmd == "arrive" then
+    local value = tonumber(rest)
+    if not value or value <= 0 then
+      Print("Usage: |cff33ffcc/pfr arrive <yards>|r (current: " .. ArrivalYards() .. ")")
+      return
+    end
+    pfQuestRouter_data.arrive = value
+    Print("Waypoints now count as reached within " .. value .. " yards.")
     return
   end
 
