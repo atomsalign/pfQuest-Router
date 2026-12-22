@@ -509,14 +509,50 @@ local function Toggle(p)
   Report(p.off and "Waypoint removed" or "Waypoint added")
 end
 
-local function SetTarget(p)
+local function IndexOf(p)
   for id, q in ipairs(route.points) do
     if q == p then
-      route.cur = id
-      router.redraw, router.miniredraw = true, true
-      Debug(format("map click, heading for waypoint %d/%d", id, getn(route.points)))
+      return id
     end
   end
+end
+
+-- flip the loop but keep heading for waypoint p
+local function FlipKeeping(p)
+  ReverseList(route.points)
+  route.cur = IndexOf(p) or route.cur
+  router.redraw, router.miniredraw = true, true
+end
+
+-- after a map click, walk on away from where you are now: the waypoint
+-- after the clicked one should be the farther of its two neighbours
+local function AutoDirection(p)
+  local n = getn(route.points)
+  if n < 3 then return end
+  local px, py = PlayerPos(route.zone)
+  if not px then return end
+  local id = IndexOf(p)
+  local nextp = route.points[Wrap(id + 1)]
+  local prevp = route.points[Wrap(id - 1)]
+  if Dist(px, py, nextp[1], nextp[2]) < Dist(px, py, prevp[1], prevp[2]) then
+    FlipKeeping(p)
+    Debug("direction flipped so the loop continues away from you")
+  end
+end
+
+-- flip: true = Shift-click, take the other direction than the automatic one
+local function SetTarget(p, flip)
+  local id = IndexOf(p)
+  if not id then return end
+  route.cur = id
+  if pfQuestRouter_data.autodir ~= false then
+    AutoDirection(p)
+  end
+  if flip then
+    FlipKeeping(p)
+  end
+  router.redraw, router.miniredraw = true, true
+  Debug(format("map click, heading for waypoint %d/%d", route.cur, getn(route.points)))
 end
 
 -- waypoint progress
@@ -689,6 +725,7 @@ local function MarkerEnter()
   else
     tooltip:AddLine("Waypoint " .. (p.order or "?") .. "/" .. (route and getn(route.points) or "?"), 1, 1, 1)
     tooltip:AddLine("Left-click: go here next", 1, 1, 1)
+    tooltip:AddLine("Shift-left-click: go here, other direction", 1, 1, 1)
     tooltip:AddLine("Right-click: remove from route", 1, 1, 1)
   end
   tooltip:Show()
@@ -707,7 +744,7 @@ local function MarkerClick()
   if arg1 == "RightButton" then
     Toggle(this.point)
   elseif not this.point.off then
-    SetTarget(this.point)
+    SetTarget(this.point, IsShiftKeyDown())
   end
 end
 
@@ -970,6 +1007,16 @@ router.Active = function()
   return route and route.name, route and Summary()
 end
 
+BINDING_HEADER_PFQUESTROUTER = "pfQuest Router"
+BINDING_NAME_PFQUESTROUTER_REVERSE = "Reverse route direction"
+BINDING_NAME_PFQUESTROUTER_NEXT = "Skip to next waypoint"
+function pfQuestRouter_KeyReverse()
+  if route then Reverse() end
+end
+function pfQuestRouter_KeyNext()
+  if route then Step(1) end
+end
+
 SLASH_PFQUESTROUTER1, SLASH_PFQUESTROUTER2 = "/pfr", "/router"
 SlashCmdList["PFQUESTROUTER"] = function(input)
   input = string.gsub(input or "", "^%s*(.-)%s*$", "%1")
@@ -1000,6 +1047,11 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
       "|cff33ffcc/pfr|cffffffff arrive <yards> |cffcccccc - How close you must get before moving to the next waypoint (current: " .. ArrivalYards() .. ")"
     )
     DEFAULT_CHAT_FRAME:AddMessage(
+      "|cff33ffcc/pfr|cffffffff autodir |cffcccccc - After a map click, continue away from you (current: "
+        .. (pfQuestRouter_data.autodir == false and "off" or "on")
+        .. ")"
+    )
+    DEFAULT_CHAT_FRAME:AddMessage(
       "|cff33ffcc/pfr|cffffffff minimap |cffcccccc - Draw the route on the minimap (current: "
         .. (pfQuestRouter_data.minimap == false and "off" or "on")
         .. ")"
@@ -1027,6 +1079,16 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     end
     router.miniredraw = true
     Print("Minimap route " .. (pfQuestRouter_data.minimap == false and "|cffff3333OFF" or "|cff33ff33ON"))
+    return
+  end
+
+  if cmd == "autodir" then
+    if pfQuestRouter_data.autodir == false then
+      pfQuestRouter_data.autodir = nil
+    else
+      pfQuestRouter_data.autodir = false
+    end
+    Print("Auto direction after map clicks " .. (pfQuestRouter_data.autodir == false and "|cffff3333OFF" or "|cff33ff33ON"))
     return
   end
 
