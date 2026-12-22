@@ -5,6 +5,8 @@
 - Waypoints count as reached within 40 yards instead of about 1 map unit. Set it with `/pfr arrive <yards>`. Debug mode shows the distance in yards.
 - On the minimap, waypoints show as dotted rings instead of filled dots, so the yellow herb and ore tracking dots stay visible. The ring around your next waypoint shows the real arrival range.
 - Works with the round shape of MinimapHUD.
+- Picking a waypoint on the map now keeps you walking away from where you stand. Shift-left-click takes the other direction. Turn the automatic choice off with `/pfr autodir`.
+- Key bindings for reversing the route and skipping to the next waypoint (Key Bindings, pfQuest Router).
 
 
 An extension for [pfQuest](https://github.com/brues-code/pfQuest) that turns the spawn points of a database search into a closed loop and guides you around it with the pfQuest arrow, over and over. Made for grinding mobs, herbs, ore or anything else pfQuest can put on the map.
@@ -65,6 +67,7 @@ Saved routes are shared by all characters on the account. Loading a route draws 
 | `/pfr minimap` | Toggle drawing the route on the minimap (default on) |
 | `/pfr debug` | Toggle debug mode: explain every waypoint change in chat (default off) |
 | `/pfr arrive <yards>` | How close you must get before the route moves on (default 40) |
+| `/pfr autodir` | Toggle the automatic direction after a map click (default on) |
 | `/pfr radius <n>` | Merge spawns closer than `<n>` map units into one waypoint (default 2) |
 
 `/router` is an alias for `/pfr`.
@@ -77,7 +80,8 @@ The loop is drawn on the zone map. The leg and waypoint you are heading for are 
 | --- | --- |
 | Right-click a waypoint | Remove it from the route; the marker stays on the map |
 | Right-click a red waypoint | Add it back to the route |
-| Left-click a waypoint | Head there next |
+| Left-click a waypoint | Head there next, walking on away from you |
+| Shift-left-click a waypoint | Head there next, in the other direction |
 
 ### Minimap
 

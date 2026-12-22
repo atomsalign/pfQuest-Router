@@ -1,0 +1,8 @@
+<Bindings>
+  <Binding name="PFQUESTROUTER_REVERSE" header="PFQUESTROUTER">
+    pfQuestRouter_KeyReverse()
+  </Binding>
+  <Binding name="PFQUESTROUTER_NEXT">
+    pfQuestRouter_KeyNext()
+  </Binding>
+</Bindings>
