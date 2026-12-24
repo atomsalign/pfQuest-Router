@@ -619,26 +619,6 @@ router:SetScript("OnUpdate", function()
   end
 end)
 
--- pfQuest fix: minimap icons (herbs, ore) fade out near the player so the
--- hollow circle shows. pfQuest only recalculates that fade when a minimap
--- marker gets a different node, and it reuses markers, so an icon can stay
--- at full strength while you ride up to it. Recalculate it on every update,
--- with pfQuest's own formula.
-if pfMap and pfMap.UpdateNode then
-  local pfUpdateNode = pfMap.UpdateNode
-  pfMap.UpdateNode = function(self, frame, node, color, obj, distance)
-    pfUpdateNode(self, frame, node, color, obj, distance)
-    if obj == "minimap" and not frame.texture and frame.pic and frame.pic:IsShown() then
-      local halfsize = pfMap.drawlayer:GetWidth() / 2
-      local fade_range = frame.fade_range or 8
-      local fade_in = halfsize / 100 * (fade_range - 4)
-      local fade_out = halfsize / 100 * (fade_range + 4)
-      local alpha = ((distance or fade_out) - fade_in) / (fade_out - fade_in)
-      frame.pic:SetAlpha(max(0, min(1, alpha)))
-    end
-  end
-end
-
 -- routes are session-only, like /db search results; drop ones saved by
 -- earlier versions
 router:RegisterEvent("VARIABLES_LOADED")
