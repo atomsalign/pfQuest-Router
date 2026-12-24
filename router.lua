@@ -689,7 +689,7 @@ arrow:SetScript("OnUpdate", function()
 
   -- /pfr arrow: hide the arrow while a route runs (alpha only, so this
   -- handler keeps running and can hand the arrow back later)
-  if pfQuestRouter_data.arrow == false then
+  if pfQuestRouter_data.arrow == false or pfQuestRouter_data.line then
     if not this.routeHidden then
       this.routeHidden = true
       this:SetAlpha(0)
@@ -803,8 +803,9 @@ local function Draw()
     local points, n = route.points, getn(route.points)
     for i = 1, n do
       local a, b = points[i], points[i == n and 1 or i + 1]
-      -- the leg leading to the current waypoint is highlighted
-      local hl = (i == n and 1 or i + 1) == route.cur
+      -- the leg leading to the current waypoint is highlighted, except in
+      -- line mode, which shows the loop alone
+      local hl = not pfQuestRouter_data.line and (i == n and 1 or i + 1) == route.cur
       a.order = i
 
       if n > 1 then
@@ -825,7 +826,7 @@ local function Draw()
     for _, p in ipairs(route.all) do
       if p.off then
         Marker(p, 10, 1, 0.2, 0.2, 0.8)
-      elseif p == target then
+      elseif p == target and not pfQuestRouter_data.line then
         Marker(p, 14, 1, 0.8, 0.2, 1)
       else
         Marker(p, 10, 0.2, 1, 0.8, 1)
@@ -924,8 +925,9 @@ local function DrawMini()
     -- pixels per yard (zoom = yards across the minimap); the current target's
     -- ring shows the real arrival range, other waypoints get a small ring
     local ppy = w / zoom
-    local targetRing = max(6, ArrivalYards() * ppy)
-    local otherRing = 5
+    local line = pfQuestRouter_data.line
+    local targetRing = line and 0 or max(6, ArrivalYards() * ppy)
+    local otherRing = line and 0 or 5
 
     local points, n = route.points, getn(route.points)
     for i = 1, n do
@@ -936,7 +938,7 @@ local function DrawMini()
 
       if len > 0 then
         -- the leg leading to the current waypoint is highlighted
-        local hl = (i == n and 1 or i + 1) == route.cur
+        local hl = not line and (i == n and 1 or i + 1) == route.cur
         local count = ceil(len / MINIMAP_SPACING)
         -- only walk the stretch of the leg that can be in view: around its
         -- closest approach to the player
@@ -959,7 +961,9 @@ local function DrawMini()
         end
       end
 
-      if i == route.cur then
+      if line then
+        -- line mode: no rings, only the loop
+      elseif i == route.cur then
         MiniRing(ax, ay, targetRing, 3, 1, 0.8, 0.2, 1, w, h, square)
       elseif MiniVisible(ax, ay, otherRing, w, h, square) then
         MiniRing(ax, ay, otherRing, 2, 0.2, 1, 0.8, 0.9, w, h, square)
@@ -1069,6 +1073,11 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
         .. ")"
     )
     DEFAULT_CHAT_FRAME:AddMessage(
+      "|cff33ffcc/pfr|cffffffff line |cffcccccc - Show only the loop: no arrow, rings or highlight (current: "
+        .. (pfQuestRouter_data.line and "on" or "off")
+        .. ")"
+    )
+    DEFAULT_CHAT_FRAME:AddMessage(
       "|cff33ffcc/pfr|cffffffff arrow |cffcccccc - Show the arrow while you follow a route (current: "
         .. (pfQuestRouter_data.arrow == false and "off" or "on")
         .. ")"
@@ -1101,6 +1110,13 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     end
     router.miniredraw = true
     Print("Minimap route " .. (pfQuestRouter_data.minimap == false and "|cffff3333OFF" or "|cff33ff33ON"))
+    return
+  end
+
+  if cmd == "line" then
+    pfQuestRouter_data.line = not pfQuestRouter_data.line or nil
+    router.redraw, router.miniredraw = true, true
+    Print("Line mode " .. (pfQuestRouter_data.line and "|cff33ff33ON|r: only the loop, no arrow, rings or highlight" or "|cffff3333OFF"))
     return
   end
 
