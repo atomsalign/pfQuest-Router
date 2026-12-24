@@ -1,5 +1,7 @@
 # pfQuest-Router
 
+![pfQuest-Router route on the MinimapHUD overlay](images/pfquest-router.png)
+
 ## Changes in this fork
 
 - Waypoints count as reached within 40 yards instead of about 1 map unit. Set it with `/pfr arrive <yards>`. Debug mode shows the distance in yards.
