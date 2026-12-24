@@ -23,11 +23,6 @@ An extension for [pfQuest](https://github.com/brues-code/pfQuest) that turns the
 - [pfQuest](https://github.com/brues-code/pfQuest) (required)
 - pfQuest-octo (optional, loaded first if present)
 
-## Installation
-
-1. Copy the folder into `Interface\AddOns` and make sure it is named `pfQuest-Router`.
-2. Restart the game client and enable **pfQuest [Router]** in the addon list.
-
 ## Usage
 
 Search as usual with pfQuest, then build a route from what is on the map:
@@ -72,13 +67,15 @@ Saved routes are shared by all characters on the account. Loading a route draws 
 | `/pfr debug` | Toggle debug mode: explain every waypoint change in chat (default off) |
 | `/pfr arrive <yards>` | How close you must get before the route moves on (default 40) |
 | `/pfr autodir` | Toggle the automatic direction after a map click (default on) |
+| `/pfr line` | Toggle line mode: only the loop and the arrival ring, no arrow or highlight (default off) |
+| `/pfr arrow` | Toggle the arrow while you follow a route (default on) |
 | `/pfr radius <n>` | Merge spawns closer than `<n>` map units into one waypoint (default 2) |
 
 `/router` is an alias for `/pfr`.
 
 ### World map
 
-The loop is drawn on the zone map. The leg and waypoint you are heading for are gold, the rest of the loop is teal, and waypoints removed from the route are red.
+The loop is drawn on the zone map. The leg and waypoint you are heading for are gold, the rest of the loop is teal, and waypoints removed from the route are red. In line mode the whole loop is teal.
 
 | Action | Result |
 | --- | --- |
@@ -103,11 +100,12 @@ pfQuest Router: Waypoint removed - Forest Boar in Hillsbrad Foothills: 11 spawns
 - **Loop:** waypoints are ordered into a short closed loop (nearest neighbour, then 2-opt), starting at the one nearest to you.
 - **Advancing:** a waypoint counts as done when you are within the arrival range of it (40 yards by default, `/pfr arrive <yards>`). Coming near it, or near a later waypoint on the way, never skips ahead, so the loop is walked strictly in order. Use `/pfr next` or left-click a waypoint to skip manually.
 - **Direction:** the loop is walked in the order it was planned. Use `/pfr reverse` to go the other way round; it continues with the next waypoint in the new direction rather than the one you just left.
-- **Arrow:** the route takes over pfQuest's own arrow, so its position and scale are unchanged. pfQuest gets the arrow back while you are dead or looking at another zone's map.
+- **Arrow:** the route takes over pfQuest's own arrow, so its position and scale are unchanged. pfQuest gets the arrow back while you are dead or looking at another zone's map. `/pfr arrow` hides it during routes.
+- **Line mode:** `/pfr line` shows the loop in one colour with only the arrival ring around the next waypoint. No arrow, no other rings and no gold leg. Waypoints still advance in the background.
 
 ## Notes
 
-- The active route lasts for the session only; `/reload` or relogging clears it, like `/db` search results. Save it to keep it. The radius and debug settings are saved per character.
+- The active route lasts for the session only; `/reload` or relogging clears it, like `/db` search results. Save it to keep it. All settings are saved per character.
 - Removing or adding a waypoint re-plans the whole loop for the shortest path, so the order of the remaining waypoints can change. Your current target is kept.
 - `/pfr start` uses every database result on the map except quest nodes. Run `/db clean` first if old searches are still showing.
 - `/pfr radius <n>` rebuilds the route, which brings removed waypoints back.
