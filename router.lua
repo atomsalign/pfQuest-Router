@@ -644,6 +644,11 @@ arrow:SetScript("OnUpdate", function()
       this.distance.number = nil
       pfMap.queue_update = GetTime()
     end
+    -- the arrow may have been hidden for the route: pfQuest gets it back visible
+    if this.routeHidden then
+      this.routeHidden = nil
+      this:SetAlpha(1)
+    end
     if original then
       original()
     end
@@ -680,6 +685,18 @@ arrow:SetScript("OnUpdate", function()
   if distance ~= lastdist or not owned then
     this.distance:SetText("|cffaaaaaa" .. pfQuest_Loc["Distance"] .. ": " .. format("%.1f", distance))
     lastdist = distance
+  end
+
+  -- /pfr arrow: hide the arrow while a route runs (alpha only, so this
+  -- handler keeps running and can hand the arrow back later)
+  if pfQuestRouter_data.arrow == false then
+    if not this.routeHidden then
+      this.routeHidden = true
+      this:SetAlpha(0)
+    end
+  elseif this.routeHidden then
+    this.routeHidden = nil
+    this:SetAlpha(1)
   end
 
   owned = true
@@ -1052,6 +1069,11 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
         .. ")"
     )
     DEFAULT_CHAT_FRAME:AddMessage(
+      "|cff33ffcc/pfr|cffffffff arrow |cffcccccc - Show the arrow while you follow a route (current: "
+        .. (pfQuestRouter_data.arrow == false and "off" or "on")
+        .. ")"
+    )
+    DEFAULT_CHAT_FRAME:AddMessage(
       "|cff33ffcc/pfr|cffffffff minimap |cffcccccc - Draw the route on the minimap (current: "
         .. (pfQuestRouter_data.minimap == false and "off" or "on")
         .. ")"
@@ -1079,6 +1101,16 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     end
     router.miniredraw = true
     Print("Minimap route " .. (pfQuestRouter_data.minimap == false and "|cffff3333OFF" or "|cff33ff33ON"))
+    return
+  end
+
+  if cmd == "arrow" then
+    if pfQuestRouter_data.arrow == false then
+      pfQuestRouter_data.arrow = nil
+    else
+      pfQuestRouter_data.arrow = false
+    end
+    Print("Arrow while following a route " .. (pfQuestRouter_data.arrow == false and "|cffff3333OFF" or "|cff33ff33ON"))
     return
   end
 

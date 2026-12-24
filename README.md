@@ -7,6 +7,7 @@
 - Waypoints count as reached within 40 yards instead of about 1 map unit. Set it with `/pfr arrive <yards>`. Debug mode shows the distance in yards.
 - On the minimap, waypoints show as dotted rings instead of filled dots, so the yellow herb and ore tracking dots stay visible. The ring around your next waypoint shows the real arrival range.
 - Works with the round shape of MinimapHUD.
+- `/pfr arrow` hides the arrow while you follow a route. The route on the map and minimap stays. Outside a route, pfQuest shows its arrow as usual.
 - Picking a waypoint on the map now keeps you walking away from where you stand. Shift-left-click takes the other direction. Turn the automatic choice off with `/pfr autodir`.
 - Key bindings for reversing the route and skipping to the next waypoint (Key Bindings, pfQuest Router).
 
