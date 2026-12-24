@@ -926,7 +926,7 @@ local function DrawMini()
     -- ring shows the real arrival range, other waypoints get a small ring
     local ppy = w / zoom
     local line = pfQuestRouter_data.line
-    local targetRing = line and 0 or max(6, ArrivalYards() * ppy)
+    local targetRing = max(6, ArrivalYards() * ppy)
     local otherRing = line and 0 or 5
 
     local points, n = route.points, getn(route.points)
@@ -961,10 +961,11 @@ local function DrawMini()
         end
       end
 
-      if line then
-        -- line mode: no rings, only the loop
-      elseif i == route.cur then
+      if i == route.cur then
+        -- the arrival ring stays in line mode: it shows where the waypoint counts
         MiniRing(ax, ay, targetRing, 3, 1, 0.8, 0.2, 1, w, h, square)
+      elseif line then
+        -- line mode: no small rings on the other waypoints
       elseif MiniVisible(ax, ay, otherRing, w, h, square) then
         MiniRing(ax, ay, otherRing, 2, 0.2, 1, 0.8, 0.9, w, h, square)
       end
@@ -1073,7 +1074,7 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
         .. ")"
     )
     DEFAULT_CHAT_FRAME:AddMessage(
-      "|cff33ffcc/pfr|cffffffff line |cffcccccc - Show only the loop: no arrow, rings or highlight (current: "
+      "|cff33ffcc/pfr|cffffffff line |cffcccccc - Show only the loop and the arrival ring (current: "
         .. (pfQuestRouter_data.line and "on" or "off")
         .. ")"
     )
@@ -1116,7 +1117,7 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
   if cmd == "line" then
     pfQuestRouter_data.line = not pfQuestRouter_data.line or nil
     router.redraw, router.miniredraw = true, true
-    Print("Line mode " .. (pfQuestRouter_data.line and "|cff33ff33ON|r: only the loop, no arrow, rings or highlight" or "|cffff3333OFF"))
+    Print("Line mode " .. (pfQuestRouter_data.line and "|cff33ff33ON|r: only the loop and the arrival ring" or "|cffff3333OFF"))
     return
   end
 
