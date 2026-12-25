@@ -17,6 +17,8 @@ local DEFAULT_RADIUS = 2 -- map units; spawns closer than this share a waypoint
 -- ~40 yards is about where you can see a herb/ore/mob there, or that it's gone.
 local DEFAULT_ARRIVE = 40
 local TWO_OPT_PASSES = 20
+-- cells the route planner visits per frame, see terrain.lua
+local PLAN_BUDGET = 1400
 
 -- active route: { name, zone, raw = { {x,y}, .. }, points = { {x,y}, .. }, cur }
 local route
@@ -206,6 +208,25 @@ local function Tour(points)
   return tour
 end
 
+-- loop length in yards on foot, once the route is planned around the mountains
+local function WalkLength(points)
+  local plan = route and route.plan
+  if not plan or plan.stage ~= "done" then
+    return nil
+  end
+  if plan.length then
+    return plan.length
+  end
+  local n, len = getn(points), 0
+  for i = 1, n do
+    local a, b = points[i], points[i == n and 1 or i + 1]
+    local leg = pfQuestRouterTerrain.Leg(plan, a, b)
+    len = len + (leg and pfQuestRouterTerrain.Length(plan.grid, leg) or Yards(route.zone, a[1], a[2], b[1], b[2]) or 0)
+  end
+  plan.length = len
+  return len
+end
+
 local function Length(points)
   local n, len = getn(points), 0
   for i = 1, n do
@@ -245,14 +266,15 @@ local function Summary()
   end
 
   local removed = getn(route.all) - getn(route.points)
+  local walk = WalkLength(route.points)
   return format(
-    "|cffffcc00%s|r in %s: %d spawns, %d waypoints%s, loop length %.0f.",
+    "|cffffcc00%s|r in %s: %d spawns, %d waypoints%s, loop length %s.",
     route.name,
     pfMap:GetMapNameByID(route.zone) or route.zone,
     spawns,
     getn(route.points),
     removed > 0 and " (" .. removed .. " removed)" or "",
-    Length(route.points)
+    walk and format("%.0f yards on foot", walk) or format("%.0f", Length(route.points))
   )
 end
 
@@ -261,7 +283,40 @@ local function Report(change)
   Print((change and change .. " - " or "") .. Summary())
 end
 
+-- walkability grid of a zone, or nil when there is none or it is switched off
+local function Terrain(zone)
+  return pfQuestRouter_data.terrain ~= false and pfQuestRouterTerrain.Grid(zone) or nil
+end
+
+-- plan the route around mountains; the straight route stays until it is ready
+-- order: keep this loop order (saved routes), or nil for the shortest one
+local function StartPlan(order)
+  local grid = Terrain(route.zone)
+  route.plan, route.guide = nil, nil
+  if grid and getn(route.all) < 1000 then
+    route.plan = pfQuestRouterTerrain.Plan(grid, route.all, order)
+  end
+end
+
 local function Build(name, zone, raw)
+  -- zone maps show corners of the neighbouring zones: leave those spawns out
+  local grid, skipped = Terrain(zone), 0
+  if grid then
+    local inside = {}
+    for _, p in ipairs(raw) do
+      if pfQuestRouterTerrain.InZone(grid, p[1], p[2]) then
+        insert(inside, p)
+      else
+        skipped = skipped + 1
+      end
+    end
+    if getn(inside) == 0 then
+      Print("All of these spawns are in a neighbouring zone. Open that zone's map.")
+      return nil
+    end
+    raw = inside
+  end
+
   local all = Cluster(raw, Radius())
   if getn(all) == 0 then
     return nil
@@ -280,12 +335,21 @@ local function Build(name, zone, raw)
   router.tick = nil
   router.redraw, router.miniredraw = true, true
 
-  Report()
+  StartPlan()
+  if skipped > 0 then
+    Print(skipped .. (skipped == 1 and " spawn" or " spawns") .. " in a neighbouring zone left out.")
+  end
+  if route.plan then
+    Print("Planning the way around the mountains...")
+  else
+    Report()
+  end
   return true
 end
 
 local function Stop()
   route = nil
+  pfQuestRouterTerrain.Free()
   router.valid = nil
   router.redraw, router.miniredraw = true, true
 end
@@ -349,6 +413,7 @@ local function Load(name)
   router.tick = nil
   router.redraw, router.miniredraw = true, true
 
+  StartPlan(points)
   Report("Loaded")
   return true
 end
@@ -497,6 +562,12 @@ local function Toggle(p)
   route.points = rotated
   route.cur = want
   router.redraw, router.miniredraw = true, true
+  route.guide = nil
+  local plan = route.plan
+  if plan and plan.stage ~= "measure" and plan.stage ~= "connect" then
+    -- walking distances are known: only the order and new legs are missing
+    pfQuestRouterTerrain.Reorder(plan)
+  end
 
   Debug(
     format(
@@ -506,7 +577,12 @@ local function Toggle(p)
       rotated[want] == target and "same target as before" or "target was removed, taking the one after it"
     )
   )
-  Report(p.off and "Waypoint removed" or "Waypoint added")
+  local note = p.off and "Waypoint removed" or "Waypoint added"
+  if plan then
+    route.note = note -- reported once the new loop is planned
+  else
+    Report(note)
+  end
 end
 
 local function IndexOf(p)
@@ -555,10 +631,100 @@ local function SetTarget(p, flip)
   Debug(format("map click, heading for waypoint %d/%d", route.cur, getn(route.points)))
 end
 
+-- the plan is ready: take over its order, keep the target and the direction
+local function UsePlan()
+  local plan = route.plan
+  local target = route.points[route.cur]
+  local area = Area(route.points)
+  local points = {}
+  for id, p in ipairs(plan.tour) do
+    points[id] = p
+  end
+  if not plan.order and area * Area(points) < 0 then
+    ReverseList(points)
+  end
+  route.points = points
+  route.cur = IndexOf(target) or 1
+  router.redraw, router.miniredraw = true, true
+  Report(route.note or "Route planned around the mountains")
+  route.note = nil
+end
+
+-- the way from the player to the target, for the arrow. Found again for a new
+-- target, and after straying from it.
+local function Guide(px, py)
+  local plan, target = route.plan, route.points[route.cur]
+  if not plan or plan.stage ~= "done" then
+    return nil
+  end
+
+  local guide = route.guide
+  if guide and guide.target ~= target then
+    guide = nil
+    route.guide = nil
+  end
+  if guide and guide.search then
+    local _, done = pfQuestRouterTerrain.Run(guide.search, PLAN_BUDGET)
+    if done then
+      guide.path = pfQuestRouterTerrain.Path(guide.search, guide.cell, guide.x, guide.y, target[1], target[2])
+      guide.search = nil
+      guide.at = 1
+    end
+  end
+
+  if guide and guide.path then
+    -- head for the corner after the closest stretch of the path
+    local path, best, bestdist = guide.path, 1, nil
+    for i = 1, getn(path) - 3, 2 do
+      local ax, ay = path[i], path[i + 1]
+      local dx, dy = (path[i + 2] - ax) * 1.5, path[i + 3] - ay
+      local vx, vy = (px - ax) * 1.5, py - ay
+      local len = dx * dx + dy * dy
+      local t = len > 0 and max(0, min(1, (vx * dx + vy * dy) / len)) or 0
+      local ex, ey = vx - dx * t, vy - dy * t
+      local d = ex * ex + ey * ey
+      if not bestdist or d <= bestdist then
+        best, bestdist = i, d
+      end
+    end
+    local i = best + 2
+    -- close to a corner: look at the next one already
+    if i < getn(path) - 1 and Dist(px, py, path[i], path[i + 1]) < 0.35 then
+      i = i + 2
+    end
+    local rest = Dist(px, py, path[i], path[i + 1])
+    for k = i, getn(path) - 3, 2 do
+      rest = rest + Dist(path[k], path[k + 1], path[k + 2], path[k + 3])
+    end
+    guide.lost = bestdist > 0.8 * 0.8
+    guide.tx, guide.ty, guide.rest = path[i], path[i + 1], rest
+  end
+
+  if not guide or (not guide.search and guide.lost and guide.time + 2 < GetTime()) then
+    local from = pfQuestRouterTerrain.Snap(plan.grid, px, py)
+    local cell = plan.cell[target]
+    local fresh = { target = target, cell = cell, x = px, y = py, time = GetTime() }
+    if from and cell then
+      fresh.search = pfQuestRouterTerrain.Start(plan.grid, from, { [cell] = true }, 1)
+    end
+    -- keep showing the old way until the new one is there
+    if guide then
+      fresh.tx, fresh.ty, fresh.rest = guide.tx, guide.ty, guide.rest
+    end
+    route.guide = fresh
+    guide = fresh
+  end
+  return guide.tx and guide or nil
+end
+
 -- waypoint progress
 router:SetScript("OnUpdate", function()
   if not route then
     return
+  end
+
+  if route.plan and route.plan.stage ~= "done" and pfQuestRouterTerrain.Work(route.plan, PLAN_BUDGET) then
+    UsePlan()
   end
 
   if (this.tick or 0) > GetTime() then
@@ -661,7 +827,12 @@ arrow:SetScript("OnUpdate", function()
   end
 
   local target = route.points[route.cur]
-  local dx, dy = (target[1] - x * 100) * 1.5, target[2] - y * 100
+  local tx, ty, rest = target[1], target[2], nil
+  local guide = not pfQuestRouter_data.line and pfQuestRouter_data.arrow ~= false and Guide(x * 100, y * 100)
+  if guide then
+    tx, ty, rest = guide.tx, guide.ty, guide.rest
+  end
+  local dx, dy = (tx - x * 100) * 1.5, ty - y * 100
   local angle = math.atan2(-dx, -dy) - pfQuestCompat.GetPlayerFacing()
 
   local perc = abs((pi - abs(angle)) / pi)
@@ -681,7 +852,7 @@ arrow:SetScript("OnUpdate", function()
     lasttext = text
   end
 
-  local distance = floor(sqrt(dx * dx + dy * dy) * 10) / 10
+  local distance = floor((rest or sqrt(dx * dx + dy * dy)) * 10) / 10
   if distance ~= lastdist or not owned then
     this.distance:SetText("|cffaaaaaa" .. pfQuest_Loc["Distance"] .. ": " .. format("%.1f", distance))
     lastdist = distance
@@ -796,6 +967,21 @@ local function Marker(p, size, r, g, b, a)
   marker:Show()
 end
 
+-- corners of the leg between two waypoints: the planned path, or straight
+local function LegOf(a, b)
+  local leg = route.plan and route.plan.stage == "done" and pfQuestRouterTerrain.Leg(route.plan, a, b)
+  return leg or nil, leg and getn(leg) / 2 or 2
+end
+
+local function LegCorner(leg, k, a, b)
+  if leg then
+    return leg[k * 2 - 1], leg[k * 2]
+  elseif k == 1 then
+    return a[1], a[2]
+  end
+  return b[1], b[2]
+end
+
 local function Draw()
   used, usedmarkers = 0, 0
 
@@ -809,15 +995,25 @@ local function Draw()
       a.order = i
 
       if n > 1 then
-        local count = max(1, ceil(Dist(a[1], a[2], b[1], b[2])))
-        for step = 1, count - 1 do
-          local x = a[1] + (b[1] - a[1]) / count * step
-          local y = a[2] + (b[2] - a[2]) / count * step
-          if hl then
-            Dot(x, y, 4, 1, 0.8, 0.4, 1)
-          else
-            Dot(x, y, 4, 0.2, 1, 0.8, 0.8)
+        -- one dot per map unit along the leg, corners included
+        local leg, corners = LegOf(a, b)
+        local left = 1
+        for k = 1, corners - 1 do
+          local ax, ay = LegCorner(leg, k, a, b)
+          local bx, by = LegCorner(leg, k + 1, a, b)
+          local len = Dist(ax, ay, bx, by)
+          while left < len do
+            local x, y = ax + (bx - ax) * left / len, ay + (by - ay) * left / len
+            if Dist(x, y, a[1], a[2]) > 0.6 and Dist(x, y, b[1], b[2]) > 0.6 then
+              if hl then
+                Dot(x, y, 4, 1, 0.8, 0.4, 1)
+              else
+                Dot(x, y, 4, 0.2, 1, 0.8, 0.8)
+              end
+            end
+            left = left + 1
           end
+          left = left - len
         end
       end
     end
@@ -933,32 +1129,54 @@ local function DrawMini()
     for i = 1, n do
       local a, b = points[i], points[i == n and 1 or i + 1]
       local ax, ay = (a[1] - px) * xdraw, (a[2] - py) * ydraw
-      local dx, dy = (b[1] - px) * xdraw - ax, (b[2] - py) * ydraw - ay
-      local len = sqrt(dx * dx + dy * dy)
+      local bx, by = (b[1] - px) * xdraw, (b[2] - py) * ydraw
+      -- the leg leading to the current waypoint is highlighted
+      local nb = (i == n and 1 or i + 1)
+      local hl = not line and nb == route.cur
+      -- leave the inside of both end rings empty
+      local ra = (i == route.cur) and targetRing or otherRing
+      local rb = (nb == route.cur) and targetRing or otherRing
 
-      if len > 0 then
-        -- the leg leading to the current waypoint is highlighted
-        local hl = not line and (i == n and 1 or i + 1) == route.cur
-        local count = ceil(len / MINIMAP_SPACING)
-        -- only walk the stretch of the leg that can be in view: around its
-        -- closest approach to the player
-        local nearest, span = -(ax * dx + ay * dy) / (len * len), reach / len
-
-        -- leave the inside of both end rings empty
-        local ra = (i == route.cur) and targetRing or otherRing
-        local nb = (i == n and 1 or i + 1)
-        local rb = (nb == route.cur) and targetRing or otherRing
-        for step = max(1, ceil((nearest - span) * count)), min(count - 1, floor((nearest + span) * count)) do
-          local x, y = ax + dx * step / count, ay + dy * step / count
-          local fromA, fromB = len * step / count, len * (1 - step / count)
-          if fromA > ra and fromB > rb and MiniVisible(x, y, 2, w, h, square) then
-            if hl then
-              MiniDot(x, y, 3, 1, 0.8, 0.4, 1)
-            else
-              MiniDot(x, y, 3, 0.2, 1, 0.8, 0.8)
+      local leg, corners = LegOf(a, b)
+      local x1, y1 = ax, ay
+      local offset = MINIMAP_SPACING -- pixels to the next dot, carried over corners
+      for k = 2, corners do
+        local mx, my = LegCorner(leg, k, a, b)
+        if leg and leg[1] ~= a[1] then
+          -- stored for the other direction: walk it backwards
+          mx, my = LegCorner(leg, corners + 1 - k, a, b)
+        end
+        local x2, y2 = (mx - px) * xdraw, (my - py) * ydraw
+        local dx, dy = x2 - x1, y2 - y1
+        local len = sqrt(dx * dx + dy * dy)
+        if len > 0 then
+          -- only walk the stretch that can be in view: around its closest
+          -- approach to the player
+          local nearest = -(x1 * dx + y1 * dy) / len
+          local first = max(0, ceil((nearest - reach - offset) / MINIMAP_SPACING))
+          local at = offset + first * MINIMAP_SPACING
+          local last = min(len, nearest + reach)
+          while at < last do
+            local x, y = x1 + dx * at / len, y1 + dy * at / len
+            if
+              MiniVisible(x, y, 2, w, h, square)
+              and (x - ax) * (x - ax) + (y - ay) * (y - ay) > ra * ra
+              and (x - bx) * (x - bx) + (y - by) * (y - by) > rb * rb
+            then
+              if hl then
+                MiniDot(x, y, 3, 1, 0.8, 0.4, 1)
+              else
+                MiniDot(x, y, 3, 0.2, 1, 0.8, 0.8)
+              end
             end
+            at = at + MINIMAP_SPACING
+          end
+          offset = offset + ceil((len - offset) / MINIMAP_SPACING) * MINIMAP_SPACING - len
+          if offset <= 0 then
+            offset = offset + MINIMAP_SPACING
           end
         end
+        x1, y1 = x2, y2
       end
 
       if i == route.cur then
@@ -1084,6 +1302,11 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
         .. ")"
     )
     DEFAULT_CHAT_FRAME:AddMessage(
+      "|cff33ffcc/pfr|cffffffff terrain |cffcccccc - Plan routes around mountains, where the zone supports it (current: "
+        .. (pfQuestRouter_data.terrain == false and "off" or "on")
+        .. ")"
+    )
+    DEFAULT_CHAT_FRAME:AddMessage(
       "|cff33ffcc/pfr|cffffffff minimap |cffcccccc - Draw the route on the minimap (current: "
         .. (pfQuestRouter_data.minimap == false and "off" or "on")
         .. ")"
@@ -1118,6 +1341,17 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     pfQuestRouter_data.line = not pfQuestRouter_data.line or nil
     router.redraw, router.miniredraw = true, true
     Print("Line mode " .. (pfQuestRouter_data.line and "|cff33ff33ON|r: only the loop and the arrival ring" or "|cffff3333OFF"))
+    return
+  end
+
+  if cmd == "terrain" then
+    if pfQuestRouter_data.terrain == false then
+      pfQuestRouter_data.terrain = nil
+    else
+      pfQuestRouter_data.terrain = false
+    end
+    Print("Routes around mountains " .. (pfQuestRouter_data.terrain ~= false and "|cff33ff33ON|r" or "|cffff3333OFF|r")
+      .. ". Start the route again to see the difference.")
     return
   end
 

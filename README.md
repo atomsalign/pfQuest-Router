@@ -4,6 +4,8 @@
 
 ## Changes in this fork
 
+- Routes go around mountains in Winterspring. The router measures the walk between waypoints, not the straight line. The loop on the map, minimap and arrow follows ground you are able to walk on. A loop over all herbs gets 16 percent shorter on foot. More zones follow. Turn it off with `/pfr terrain`.
+- In zones with terrain support, spawns from neighbouring zones stay out of your route.
 - Waypoints count as reached within 40 yards instead of about 1 map unit. Set it with `/pfr arrive <yards>`. Debug mode shows the distance in yards.
 - On the minimap, waypoints show as dotted rings instead of filled dots, so the yellow herb and ore tracking dots stay visible. The ring around your next waypoint shows the real arrival range.
 - Works with the round shape of MinimapHUD.
@@ -69,6 +71,7 @@ Saved routes are shared by all characters on the account. Loading a route draws 
 | `/pfr autodir` | Toggle the automatic direction after a map click (default on) |
 | `/pfr line` | Toggle line mode: only the loop and the arrival ring, no arrow or highlight (default off) |
 | `/pfr arrow` | Toggle the arrow while you follow a route (default on) |
+| `/pfr terrain` | Toggle planning around mountains, in zones with terrain support (default on) |
 | `/pfr radius <n>` | Merge spawns closer than `<n>` map units into one waypoint (default 2) |
 
 `/router` is an alias for `/pfr`.
