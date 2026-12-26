@@ -1,21 +1,34 @@
 # pfQuest-Router
 
-pfQuest-Router turns the spawns on your pfQuest map into a closed loop and guides you around it. Use it for herbs, ore, mobs or anything else pfQuest shows. Built for the 1.12.1 client.
+pfQuest-Router plans a loop past every herb, vein or mob on your pfQuest map and guides you around it. In Winterspring it leads you around mountains and houses. More zones follow. Built for the 1.12.1 client.
 
-![pfQuest-Router route on the MinimapHUD overlay](images/pfquest-router.png)
+![A Black Lotus loop in Winterspring, before and now](images/route-planner.png)
 
-## Changes in this fork
+*Black Lotus in Winterspring. Blue dots are spawns, light ground is walkable.*
 
-- Routes go around mountains and houses in Winterspring. The loop, the minimap and the arrow follow ground you are able to walk on. More zones follow.
-- The loop passes every spawn within about 80 yards instead of walking up to each one. You see the dot, then you decide to pick it up or walk on. In a simulation, the Winterspring loop over all herbs is 26 percent shorter this way, and 13 percent shorter for Icecap. Works in zones with terrain support.
-- In zones with terrain support, spawns from neighbouring zones stay out of your route.
-- Waypoints count as reached within 40 yards instead of about 1 map unit. On loops planned by sight, 20 yards.
-- On the minimap, waypoints show as dotted rings, so your herb and ore dots stay visible. The ring around your next waypoint shows the real arrival range.
-- `/pfr line` shows only the loop and the arrival ring. You follow it or not, as you like.
-- `/pfr arrow` hides the arrow during routes.
-- When you pick a waypoint on the map, the route continues away from where you stand.
-- Key bindings for reversing the route and skipping a waypoint.
-- Works with the round shape of [MinimapHUD](https://github.com/atomsalign/MinimapHUD).
+## The route planner
+
+A straight line to the next herb often ends at a cliff. This planner works out where you walk first, then builds the loop.
+
+- **You walk where the line goes.** The loop, the minimap and the arrow follow walkable ground.
+- **You walk less.** The loop passes every spawn within about 80 yards. A herb or vein shows on your minimap before you reach it. You pick it up or walk on.
+- **You choose the distance.** `/pfr sight 100` gives a shorter loop. `/pfr sight 0` leads you to every spawn.
+- **You get back on track.** Step off for a herb and the arrow leads you back to the line.
+- **It works for every search.** Herbs, ore, mobs and chests all use the same planner.
+
+Loop lengths in Winterspring, measured in a simulation:
+
+| Loop | To every spawn | Within sight | Shorter |
+|---|---|---|---|
+| All herbs | 25,507 yards | 18,976 yards | 26% |
+| Black Lotus | 18,568 yards | 13,754 yards | 26% |
+| Mountain Silversage | 17,109 yards | 13,883 yards | 19% |
+| Icecap | 16,126 yards | 13,977 yards | 13% |
+
+The planner needs a terrain map for each zone:
+
+- **Ready:** Winterspring
+- **All other zones:** straight lines between the spawns, until their terrain map is ready
 
 ## What it does
 
@@ -39,6 +52,19 @@ Or do both in one step, with the exact name:
 
 <img width="797" alt="Route on the world map" src="https://github.com/user-attachments/assets/b8826262-2743-4e2d-9116-1d65685ca13c" />
 <img width="345" alt="Route window" src="https://github.com/user-attachments/assets/1d8ae619-d24e-478d-85c2-556c1b219472" />
+
+## Other changes in this fork
+
+- In zones with a terrain map, spawns from neighbouring zones stay out of your route.
+- Waypoints count as reached within 40 yards instead of about 1 map unit. On loops planned by sight, 20 yards.
+- On the minimap, waypoints show as dotted rings, so your herb and ore dots stay visible. The ring around your next waypoint shows the real arrival range.
+- `/pfr line` shows only the loop and the arrival ring. You follow it or not, as you like.
+- `/pfr arrow` hides the arrow during routes.
+- When you pick a waypoint on the map, the route continues away from where you stand.
+- Key bindings for reversing the route and skipping a waypoint.
+- Works with the round shape of [MinimapHUD](https://github.com/atomsalign/MinimapHUD).
+
+![pfQuest-Router route on the MinimapHUD overlay](images/pfquest-router.png)
 
 ## Requires
 
@@ -68,8 +94,8 @@ Or do both in one step, with the exact name:
 | `/pfr load <name>` or `delete <name>` | Load or delete a saved route |
 | `/pfr line` | Line mode on or off. Off by default |
 | `/pfr arrow` | Arrow during routes on or off. On by default |
-| `/pfr terrain` | Planning around mountains on or off, in zones with terrain support. On by default |
-| `/pfr sight <yards>` | How close the loop passes every spawn, in zones with terrain support, default 80. A higher number gives a shorter loop. 0 leads you to every spawn |
+| `/pfr terrain` | Planning around mountains on or off, in zones with a terrain map. On by default |
+| `/pfr sight <yards>` | How close the loop passes every spawn, in zones with a terrain map, default 80. A higher number gives a shorter loop. 0 leads you to every spawn |
 | `/pfr minimap` | Route on the minimap on or off. On by default |
 | `/pfr autodir` | Automatic direction after a map click on or off. On by default |
 | `/pfr arrive <yards>` | How close you get before the route moves on, default 40, or 20 on loops planned by sight |
@@ -86,8 +112,8 @@ Or do both in one step, with the exact name:
 - `/pfr start` uses every search result on the map except quests. Run `/db clean` first when old searches still show.
 - Planning takes about 15 seconds. A straight route shows until then. Wait for the message in chat before you remove waypoints.
 - A waypoint covers all spawns near it. Remove it and you miss those too.
-- On all other routes, removing or adding a waypoint plans the loop again, so the order changes. Your current target stays.
-- `/pfr sight` applies to new routes. Saved routes keep their loop. Start and save again to get the shorter one.
+- On routes not planned by sight, removing or adding a waypoint plans the loop again, so the order changes. Your current target stays.
+- `/pfr sight` plans your active route again. Saved routes keep their loop. Start and save again to get the shorter one.
 - `/pfr radius` rebuilds the route and brings removed waypoints back.
 
 ## Credits
