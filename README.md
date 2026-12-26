@@ -6,8 +6,8 @@ pfQuest-Router turns the spawns on your pfQuest map into a closed loop and guide
 
 ## Changes in this fork
 
-- Routes go around mountains in Winterspring. The loop, the minimap and the arrow follow ground you are able to walk on. More zones follow.
-- The loop passes every spawn within about 80 yards instead of walking up to each one. You see the dot, then you decide to pick it up or walk on. In a simulation, the Winterspring loop over all herbs is 28 percent shorter this way, and 16 percent shorter for Icecap. Works in zones with terrain support.
+- Routes go around mountains and houses in Winterspring. The loop, the minimap and the arrow follow ground you are able to walk on. More zones follow.
+- The loop passes every spawn within about 80 yards instead of walking up to each one. You see the dot, then you decide to pick it up or walk on. In a simulation, the Winterspring loop over all herbs is 26 percent shorter this way, and 13 percent shorter for Icecap. Works in zones with terrain support.
 - In zones with terrain support, spawns from neighbouring zones stay out of your route.
 - Waypoints count as reached within 40 yards instead of about 1 map unit. On loops planned by sight, 20 yards.
 - On the minimap, waypoints show as dotted rings, so your herb and ore dots stay visible. The ring around your next waypoint shows the real arrival range.
