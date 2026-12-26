@@ -2,9 +2,9 @@
 
 pfQuest-Router plans a loop past every herb, vein or mob on your pfQuest map and guides you around it. In Winterspring it leads you around mountains and houses. More zones follow. Built for the 1.12.1 client.
 
-![A Black Lotus loop in Winterspring, before and now](images/route-planner.png)
+![Loops for Black Lotus and Icecap in Winterspring](images/route-planner.png)
 
-*Black Lotus in Winterspring. Blue dots are spawns, light ground is walkable.*
+*Loops in Winterspring. Blue dots are spawns, light ground is walkable.*
 
 ## The route planner
 
@@ -12,22 +12,23 @@ A straight line to the next herb often ends at a cliff. This planner works out w
 
 - **You walk where the line goes.** The loop, the minimap and the arrow follow walkable ground.
 - **You walk less.** The loop passes every spawn within about 80 yards. A herb or vein shows on your minimap before you reach it. You pick it up or walk on.
+- **The line stays calm.** It runs straight where the ground allows and avoids sharp turns.
 - **You choose the distance.** `/pfr sight 100` gives a shorter loop. `/pfr sight 0` leads you to every spawn.
 - **You get back on track.** Step off for a herb and the arrow leads you back to the line.
 - **It works for every search.** Herbs, ore, mobs and chests all use the same planner.
 
 ![A loop over all herbs in Winterspring, to every spawn and within sight](images/route-sight.png)
 
-*All herbs in Winterspring. Left: `/pfr sight 0`. Right: the default, 80 yards. Same herbs, 6,500 yards less to walk.*
+*All herbs in Winterspring. Left: `/pfr sight 0`. Right: the default, 80 yards. Same herbs, 7,800 yards less to walk.*
 
 Loop lengths in Winterspring, measured in a simulation:
 
 | Loop | To every spawn | Within sight | Shorter |
 |---|---|---|---|
-| All herbs | 25,507 yards | 18,976 yards | 26% |
-| Black Lotus | 18,568 yards | 13,754 yards | 26% |
-| Mountain Silversage | 17,109 yards | 13,883 yards | 19% |
-| Icecap | 16,126 yards | 13,977 yards | 13% |
+| All herbs | 25,507 yards | 17,657 yards | 31% |
+| Black Lotus | 18,568 yards | 13,839 yards | 25% |
+| Mountain Silversage | 17,109 yards | 13,558 yards | 21% |
+| Icecap | 16,126 yards | 13,807 yards | 14% |
 
 The planner needs a terrain map for each zone:
 
@@ -114,7 +115,7 @@ Or do both in one step, with the exact name:
 - `/reload` and logging out clear the active route. Save it to keep it. All your characters share saved routes.
 - A saved route brings back the loop, not the pfQuest pins. Search with `/db` again to see those.
 - `/pfr start` uses every search result on the map except quests. Run `/db clean` first when old searches still show.
-- Planning takes about 15 seconds. A straight route shows until then. Wait for the message in chat before you remove waypoints.
+- Planning takes 20 to 30 seconds. A straight route shows until then. Wait for the message in chat before you remove waypoints.
 - A waypoint covers all spawns near it. Remove it and you miss those too.
 - On routes not planned by sight, removing or adding a waypoint plans the loop again, so the order changes. Your current target stays.
 - `/pfr sight` plans your active route again. Saved routes keep their loop. Start and save again to get the shorter one.

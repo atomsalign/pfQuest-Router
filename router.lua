@@ -25,6 +25,8 @@ local DEFAULT_SIGHT = 80
 local TWO_OPT_PASSES = 20
 -- cells the route planner visits per frame, see terrain.lua
 local PLAN_BUDGET = 1400
+-- while a new loop is planned: about 6 ms per frame
+local SIGHT_BUDGET = 4000
 
 -- active route: { name, zone, raw = { {x,y}, .. }, points = { {x,y}, .. }, cur }
 local route
@@ -830,7 +832,7 @@ router:SetScript("OnUpdate", function()
     return
   end
 
-  if route.plan and route.plan.stage ~= "done" and pfQuestRouterTerrain.Work(route.plan, PLAN_BUDGET) then
+  if route.plan and route.plan.stage ~= "done" and pfQuestRouterTerrain.Work(route.plan, route.plan.raw and SIGHT_BUDGET or PLAN_BUDGET) then
     UsePlan()
   end
 

@@ -3,8 +3,8 @@
 -- terrain\<zone>.lua holds a grid of the zone. Each cell stores whether you
 -- can walk from it to the next cell east, south, south-east and south-west:
 -- 0 no, 1 yes, 2 yes but steep, tight or through water. The grid comes from
--- the ground heights in the game's own map files. Buildings, fences and
--- caves are not in it.
+-- the ground heights and buildings in the game's own map files. Trees, fences
+-- and caves are not in it.
 --
 -- Nothing here blocks the game: long searches run a limited number of cells
 -- per frame (see Work).
@@ -565,449 +565,834 @@ end
 
 -- sight --------------------------------------------------------------------------------
 -- A loop that passes every spawn within `sight` yards, instead of touching
--- them all. It starts with three stops far apart. Then the farthest spawn
--- that is not in sight yet gets a stop, where that costs the least, until
--- the loop sees everything. After that each stop is dropped or moved as long
--- as the loop gets shorter and nothing gets out of sight.
+-- them all. The loop is a list of cells with a straight, walkable line from
+-- each to the next. It starts with three spawns far apart, and the farthest
+-- spawn that is not in sight yet gets added where that costs the least. Then
+-- it is improved: take a piece out, close the gap in the cheapest way, pull
+-- the lines straight, and keep the result when the loop got better. Sharp
+-- turns count as extra yards, so the loop flows. This happens for three
+-- different loops, and the best of them goes on.
 
-local NEARBY = 1.5        -- how much further to look than the nearest part of the loop
-local WINDOW = 7          -- cells a stop moves in one go
-local TRIMS = 2           -- rounds of dropping and moving
+local TURN = 10            -- what a full turn-around costs, in cells
+local CORNER = 0.4       -- what every corner costs, in cells
+local STARTS = 3           -- loops to build, the best one goes on
+local TRY = 300            -- rounds for each of them
+local ROUNDS = 1200       -- pieces to take out and close again
+local HEAT = 3            -- how much worse a step may be at first, in cells
+local DETOUR = 1500       -- cells to search for a way around, when there is a choice
+local WIDE = 12           -- how far around a changed piece to look again, in cells
+local ROUND = 2000        -- give a round up after this much work, for smooth frames
+local MARKS = 5           -- spawns with a known walking distance to every cell
 local MAX_SPAWNS = 700
+local BUCKET = 8          -- spawns are looked up in squares of this many cells
 
 -- raw: every spawn { x, y }. Returns nil when there is too little to plan.
 function T.PlanSight(grid, raw, sight)
   local n = getn(raw)
   if n < 4 or n > MAX_SPAWNS then return nil end
-  local plan = { grid = grid, all = {}, id = {}, cell = {}, at = {}, walk = {}, legs = {}, sight = sight / grid.data.yards, raw = raw, spawns = {}, near = {}, stops = {}, stage = "near", n = 1 }
-  return plan
+  return {
+    grid = grid, all = {}, id = {}, cell = {}, at = {}, walk = {}, legs = {},
+    sight = sight / grid.data.yards, raw = raw, spawns = {}, seed = 778,
+    lines = {}, segs = {}, ways = {}, buckets = {}, marks = {}, reach = 0,
+    dist = {}, from = {}, known = {}, shut = {}, run = 0,
+    stage = "ready", n = 0,
+  }
 end
 
--- calls fn(cell) for every walkable cell from which the spawn is in sight
-local function EachInSight(grid, spawn, fn)
-  local reach, w, h, code = spawn.need, grid.w, grid.h, grid.code
-  local x0, y0 = math.max(0, math.ceil(spawn.x - reach)), math.max(0, math.ceil(spawn.y - reach))
-  local x1, y1 = math.min(w - 1, floor(spawn.x + reach)), math.min(h - 1, floor(spawn.y + reach))
-  for y = y0, y1 do
-    local dy = y - spawn.y
-    for x = x0, x1 do
-      local dx, cell = x - spawn.x, y * w + x + 1
-      if code[cell] and dx * dx + dy * dy <= reach * reach then
-        fn(cell)
-      end
-    end
+-- the same search always gives the same loop
+local function Random(plan, n)
+  plan.seed = math.mod(plan.seed * 16807, 2147483647)
+  return math.mod(floor(plan.seed / 64), n) + 1
+end
+
+local function Ready(plan, budget)
+  local grid, y = plan.grid, plan.n
+  if not grid.cx then grid.cx, grid.cy, grid.ready = {}, {}, nil end
+  if y >= grid.h or grid.ready then
+    grid.ready = true
+    plan.stage, plan.n = "near", 1
+    return budget
   end
+  local cx, cy, code, base = grid.cx, grid.cy, grid.code, y * grid.w + 1
+  for x = 0, grid.w - 1 do
+    if code[base + x] then cx[base + x], cy[base + x] = x, y end
+  end
+  plan.n = y + 1
+  return budget - 100
 end
 
 local function Near(plan, budget)
   local p = plan.raw[plan.n]
   if not p then
-    plan.stage, plan.n = "span", 1
+    plan.stage, plan.n = "marks", 1
     return budget
   end
   local grid, id = plan.grid, plan.n
   local d = grid.data
-  local spawn = { x = (p[1] - d.x) / d.sx, y = (p[2] - d.y) / d.sy, seen = 0 }
+  local spawn = { x = (p[1] - d.x) / d.sx, y = (p[2] - d.y) / d.sy }
   spawn.cell = T.Snap(grid, p[1], p[2])
   plan.spawns[id] = spawn
   if spawn.cell then
-    local cy = floor((spawn.cell - 1) / grid.w)
-    local dx, dy = spawn.cell - 1 - cy * grid.w - spawn.x, cy - spawn.y
+    local dx, dy = grid.cx[spawn.cell] - spawn.x, grid.cy[spawn.cell] - spawn.y
     -- a spawn on a ledge: come as close as the ground allows
     spawn.need = math.max(plan.sight, sqrt(dx * dx + dy * dy) + 0.1)
-    local near = plan.near
-    EachInSight(grid, spawn, function(cell)
-      local list = near[cell]
-      if list then insert(list, id) else near[cell] = { id } end
-    end)
+    plan.reach = math.max(plan.reach, spawn.need)
+    local key = floor(spawn.y / BUCKET) * 1000 + floor(spawn.x / BUCKET)
+    plan.buckets[key] = plan.buckets[key] or {}
+    insert(plan.buckets[key], id)
   end
   plan.n = id + 1
-  return budget - 150
+  return budget - 40
 end
 
--- the way from a stop to the next one. cells: from the next stop back to it
-local function AddLeg(plan, stop, cells, d)
-  local near, spawns, sees, mark = plan.near, plan.spawns, {}, {}
-  stop.changed = true
-  for _, cell in ipairs(cells) do
-    local list = near[cell]
-    if list then
-      for i = 1, getn(list) do
-        local id = list[i]
-        if not mark[id] then
-          mark[id] = true
-          insert(sees, id)
-          spawns[id].seen = spawns[id].seen + 1
+local function Straight(plan, a, b)
+  local cx, cy = plan.grid.cx, plan.grid.cy
+  local dx, dy = cx[a] - cx[b], cy[a] - cy[b]
+  return sqrt(dx * dx + dy * dy)
+end
+
+-- at least this far on foot, in cells. Seen from a spawn with known walking
+-- distances, two cells are never closer than the difference between theirs.
+local function Apart(plan, a, b)
+  local far = 0
+  for i = 1, MARKS do
+    local dist = plan.marks[i]
+    local d = dist[a] - dist[b]
+    if d < 0 then d = -d end
+    if d > far then far = d end
+  end
+  far = far / 10.8
+  local air = Straight(plan, a, b)
+  return far > air and far or air
+end
+
+-- what it costs to walk the straight line between two cells, in cells, or
+-- false when something is in the way. Hard ground counts double.
+local function Line(plan, a, b)
+  if a > b then a, b = b, a end
+  local key = a * 100000 + b
+  local cost = plan.lines[key]
+  if cost ~= nil then return cost end
+  if a == b then return 0 end
+  local grid = plan.grid
+  local code, w = grid.code, grid.w
+  local ax, ay = grid.cx[a], grid.cy[a]
+  local dx, dy = grid.cx[b] - ax, grid.cy[b] - ay
+  local steps = math.max(abs(dx), dy)
+  local mx, my, x, cell, hard, len = dx / steps, dy / steps, ax, a, 0, 0
+  local y = ay
+  plan.work = plan.work + steps / 2 + 3
+  for n = 1, steps do
+    local nx, ny = floor(ax + mx * n + 0.5), floor(ay + my * n + 0.5)
+    local c, step
+    if ny == y then
+      c, step = code[nx < x and cell - 1 or cell], 10
+      c = c and EAST[c]
+    elseif nx == x then
+      c, step = code[cell], 10
+      c = c and SOUTH[c]
+    else
+      c, step = code[cell], 14
+      c = c and (nx > x and SEAST[c] or SWEST[c])
+    end
+    if not c or c == 0 then
+      plan.lines[key] = false
+      return false
+    end
+    hard, len = hard + c, len + step
+    cell, x, y = cell + (ny - y) * w + nx - x, nx, ny
+  end
+  cost = sqrt(dx * dx + dy * dy) * hard / len
+  plan.lines[key] = cost
+  return cost
+end
+
+-- which spawns are in sight from the line between two cells?
+local function Seen(plan, a, b)
+  if a > b then a, b = b, a end
+  local key = a * 100000 + b
+  local list = plan.segs[key]
+  if list then return list end
+  list = {}
+  local cx, cy, spawns, buckets, reach = plan.grid.cx, plan.grid.cy, plan.spawns, plan.buckets, plan.reach
+  local ax, ay = cx[a], cy[a]
+  local dx, dy = cx[b] - ax, cy[b] - ay
+  local len = dx * dx + dy * dy
+  local x0, x1 = floor((math.min(ax, ax + dx) - reach) / BUCKET), floor((math.max(ax, ax + dx) + reach) / BUCKET)
+  for by = floor((ay - reach) / BUCKET), floor((ay + dy + reach) / BUCKET) do
+    for bx = x0, x1 do
+      local bucket = buckets[by * 1000 + bx]
+      if bucket then
+        for i = 1, getn(bucket) do
+          local s = spawns[bucket[i]]
+          local px, py = s.x - ax, s.y - ay
+          local t = len > 0 and (px * dx + py * dy) / len or 0
+          if t > 1 then t = 1 elseif t < 0 then t = 0 end
+          px, py = px - dx * t, py - dy * t
+          if px * px + py * py <= s.need * s.need then insert(list, bucket[i]) end
         end
       end
     end
   end
-  stop.cells, stop.d, stop.sees = cells, d, sees
-end
-
--- look: -1 the spawns lose sight of this leg, 1 they get it back
-local function Look(plan, stop, look)
-  for _, id in ipairs(stop.sees) do
-    plan.spawns[id].seen = plan.spawns[id].seen + look
-  end
-end
-
-local function Reversed(cells)
-  local list, n = {}, getn(cells)
-  for i = 1, n do list[i] = cells[n + 1 - i] end
+  plan.work = plan.work + 15
+  plan.segs[key] = list
   return list
 end
 
--- three spawns far apart: the first loop
-local function Span(plan, budget)
-  local grid, spawns, n = plan.grid, plan.spawns, plan.n
-  if not plan.search then
-    local from
-    if n == 1 then
-      for _, s in ipairs(spawns) do
-        if s.cell then from = s.cell; break end
-      end
-    elseif n < 4 then
-      from = plan.stops[n - 1].cell
-    else
-      from = {}
-      for _, stop in ipairs(plan.stops) do insert(from, stop.cell) end
-    end
-    if not from then
-      plan.failed, plan.stage = true, "done"
-      return budget
-    end
-    -- field 2: from the first stop, 3: from the second, 4: from all stops
-    plan.search = T.Start(grid, from, {}, 1, n)
-  end
-  local left, done = T.Run(plan.search, budget)
-  if not done then return left end
-  plan.search = nil
-
-  if n < 4 then
-    local a, b = grid.field[n], n == 3 and grid.field[2]
-    local best, far
-    for _, s in ipairs(spawns) do
-      if s.cell then
-        if a.seen[s.cell] ~= a.run then
-          s.cell = nil -- no way there on foot
-        else
-          local d = a.dist[s.cell]
-          if b then d = math.min(d, b.dist[s.cell]) end
-          if not best or d > far then best, far = s.cell, d end
-        end
-      end
-    end
-    if not best or far == 0 then
-      plan.failed, plan.stage = true, "done"
-      return left
-    end
-    insert(plan.stops, { cell = best })
-  else
-    local a, b, c = plan.stops[1], plan.stops[2], plan.stops[3]
-    local fa, fb = grid.field[2], grid.field[3]
-    AddLeg(plan, a, Chain(fa, b.cell), fa.dist[b.cell])
-    AddLeg(plan, b, Chain(fb, c.cell), fb.dist[c.cell])
-    AddLeg(plan, c, Reversed(Chain(fa, c.cell)), fa.dist[c.cell])
-    plan.stage = "pick"
-  end
-  plan.n = n + 1
-  return left
-end
-
--- the farthest spawn that is not in sight gets the next stop
-local function Pick(plan, budget)
-  local grid, all = plan.grid, plan.grid.field[4]
-  local best, far
-  for _, s in ipairs(plan.spawns) do
-    if s.cell and s.seen == 0 and (not best or all.dist[s.cell] > far) then
-      best, far = s, all.dist[s.cell]
-    end
-  end
-  if not best then
-    plan.stage, plan.n, plan.pass = "trim", 1, 1
-    return budget
+-- the corners of the way from a to b, an empty list for a straight line.
+-- nil: too far around. must: search until there is a way.
+local function Way(plan, a, b, must)
+  local key = a * 100000 + b
+  local way = plan.ways[key]
+  if way or way == false and not must then return way or nil end
+  local direct, air = Line(plan, a, b), Straight(plan, a, b)
+  if direct and direct <= 1.1 * air + 0.01 then
+    plan.ways[key] = {}
+    return plan.ways[key]
   end
 
-  local disc, targets = {}, {}
-  EachInSight(grid, best, function(cell)
-    if all.seen[cell] == all.run then insert(disc, cell) end
-  end)
-  -- search from there until it meets the loop, and a bit further
-  for _, stop in ipairs(plan.stops) do
-    for _, cell in ipairs(stop.cells) do targets[cell] = true end
-  end
-  plan.search = T.Start(grid, disc, targets, 100000, 1)
-  plan.search.margin = NEARBY
-  plan.stage = "reach"
-  return budget - 300
-end
+  -- this round takes too long already
+  if not must and plan.work > ROUND then return nil end
 
-local function StepCost(grid, from, to)
-  local w = grid.w
-  local fy, ty = floor((from - 1) / w), floor((to - 1) / w)
-  local dx, dy = to - ty * w - from + fy * w, ty - fy
-  return StepClass(grid, from, dx, dy) * (dx ~= 0 and dy ~= 0 and 14 or 10)
-end
-
--- which leg is the cheapest to bend towards it? Leave the leg at one cell,
--- go in sight of the spawn, and come back to the leg at a later cell.
-local function Reach(plan, budget)
-  local grid, stops = plan.grid, plan.stops
-  local left, done = T.Run(plan.search, budget)
-  if not done then return left end
-  local found, best = plan.search.found, nil
-  for i, stop in ipairs(stops) do
-    local cells, t, off, offat, offt = stop.cells, 0, nil, nil, nil
-    for k = getn(cells), 1, -1 do
-      local cell = cells[k]
-      if k < getn(cells) then t = t + StepCost(grid, cells[k + 1], cell) end
-      local e = found[cell]
-      if e then
-        if not off or e + t < off then off, offat, offt = e + t, k, t end
-        local cost = off + e - t
-        if not best or cost < best.cost then
-          best = { cost = cost, i = i, off = offat, offt = offt, on = k, ont = t }
-        end
-      end
-    end
-  end
-  local cells, field = stops[best.i].cells, plan.search.field
-  best.to, best.back = Reversed(Chain(field, cells[best.off])), Chain(field, cells[best.on])
-  best.da, best.db = found[cells[best.off]], found[cells[best.on]]
-  plan.best = best
-  local hop = best.back[getn(best.back)]
-  plan.search = T.Start(grid, best.to[1], { [hop] = true }, 1, 2)
-  plan.stage = "bend"
-  return left - 200
-end
-
--- put a stop there
-local function Bend(plan, budget)
-  local grid, stops, best = plan.grid, plan.stops, plan.best
-  local left, done = T.Run(plan.search, budget)
-  if not done then return left end
-  if not best.added then
-    local a, stop = stops[best.i], { cell = best.to[1] }
-    local cells, back, to, on = a.cells, best.back, {}, {}
-    local hop = Chain(grid.field[2], back[getn(back)])
-    -- to the stop: the leg up to where it leaves it, and on from there
-    for _, cell in ipairs(best.to) do insert(to, cell) end
-    for k = best.off + 1, getn(cells) do insert(to, cells[k]) end
-    -- from the stop: the hop inside sight, back to the leg, and its rest
-    for k = 1, best.on do insert(on, cells[k]) end
-    for k = 2, getn(back) do insert(on, back[k]) end
-    for k = 2, getn(hop) do insert(on, hop[k]) end
-    local rest = a.d - best.ont
-    Look(plan, a, -1)
-    AddLeg(plan, stop, on, rest + best.db + grid.field[2].dist[hop[1]])
-    AddLeg(plan, a, to, best.offt + best.da)
-    insert(stops, best.i + 1, stop)
-    best.added = true
-    plan.search = T.Start(grid, stop.cell, {}, 1, 4, true)
-    return left - 100
-  end
-  plan.search, plan.stage = nil, "pick"
-  return left
-end
-
--- do these stretches see everything in `open`?
-local function Sees(plan, open, count, one, two)
-  local near, mark = plan.near, {}
-  for k = 1, 2 do
-    local field, cell = one, nil
-    if k == 2 then field = two end
-    cell = field and field[1]
-    local from = field and field[2]
-    while cell do
-      local list = near[cell]
-      if list then
-        for i = 1, getn(list) do
-          local id = list[i]
-          if open[id] and not mark[id] then
-            mark[id] = true
-            count = count - 1
-            if count == 0 then return true end
+  -- search towards b, one list of cells per estimated length
+  local grid = plan.grid
+  local code, w, cx, cy = grid.code, grid.w, grid.cx, grid.cy
+  local tx, ty = cx[b], cy[b]
+  -- known[cell] = run: dist and from are of this search, shut[cell] = run: done
+  local dist, from, known, shut, lists = plan.dist, plan.from, plan.known, plan.shut, {}
+  local run = plan.run + 1
+  plan.run = run
+  dist[a], from[a], known[a] = 0, nil, run
+  local marks, goal = plan.marks, {}
+  for k = 1, MARKS do goal[k] = marks[k][b] end
+  local f = floor(Apart(plan, a, b) * 9.8)
+  local open, visited = 1, 0
+  lists[f] = { a }
+  while open > 0 and shut[b] ~= run do
+    local list = lists[f]
+    local i = 1
+    while list and list[i] and shut[b] ~= run do
+      local cell = list[i]
+      i, open = i + 1, open - 1
+      if shut[cell] ~= run then
+        shut[cell] = run
+        visited = visited + 1
+        local d, c = dist[cell], code[cell]
+        local n1, n2, n3, n4 = cell + 1, cell + w, cell + w + 1, cell + w - 1
+        local p1, p2, p3, p4 = cell - 1, cell - w, cell - w - 1, cell - w + 1
+        for k = 1, 8 do
+          local to, step
+          if k == 1 then to, step = n1, EAST[c]
+          elseif k == 2 then to, step = n2, SOUTH[c]
+          elseif k == 3 then to, step = n3, SEAST[c]
+          elseif k == 4 then to, step = n4, SWEST[c]
+          elseif k == 5 then to = p1 step = code[to] and EAST[code[to]]
+          elseif k == 6 then to = p2 step = code[to] and SOUTH[code[to]]
+          elseif k == 7 then to = p3 step = code[to] and SEAST[code[to]]
+          else to = p4 step = code[to] and SWEST[code[to]] end
+          if step and step > 0 and shut[to] ~= run and code[to] then
+            local nd = d + step
+            if known[to] ~= run or nd < dist[to] then
+              dist[to], from[to], known[to] = nd, cell, run
+              local ex, ey = cx[to] - tx, cy[to] - ty
+              ex = sqrt(ex * ex + ey * ey) * 9.8
+              for k = 1, MARKS do
+                local d = marks[k][to] - goal[k]
+                if d < 0 then d = -d end
+                if d > ex then ex = d end
+              end
+              local e = floor(nd + ex)
+              if e < f then e = f end
+              if lists[e] then insert(lists[e], to) else lists[e] = { to } end
+              open = open + 1
+            end
           end
         end
       end
-      cell = from[cell]
     end
+    lists[f] = nil
+    f = f + 1
+    if visited > DETOUR and not must then break end
   end
-  return count <= 0
+  plan.work = plan.work + visited * 1.5 + 10
+  if shut[b] ~= run then
+    plan.ways[key] = false
+    return nil
+  end
+
+  -- pull it straight
+  local cells, cell, n = {}, b, 0
+  while cell do
+    n = n + 1
+    cells[n] = cell
+    cell = from[cell]
+  end
+  way = {}
+  local at, total = n, 0
+  while at > 1 do
+    local reach, step = at - 1, 32
+    while step >= 1 do
+      while reach - step >= 1 do
+        local line = Line(plan, cells[at], cells[reach - step])
+        if not line or line > (dist[cells[reach - step]] - dist[cells[at]]) / 10 + 0.1 then break end
+        reach = reach - step
+      end
+      step = floor(step / 2)
+    end
+    total = total + Line(plan, cells[at], cells[reach])
+    at = reach
+    if at > 1 then insert(way, cells[at]) end
+  end
+  if direct and direct <= total + 0.3 then way = {} end
+  plan.ways[key] = way
+  return way
 end
 
--- drop or move one stop at a time
-local function Trim(plan, budget)
-  local grid, stops = plan.grid, plan.stops
-  local n, i = getn(stops), plan.n
-  local job = plan.job
-  if not job then
-    if i > n or n <= 3 then
-      if n > 3 and plan.changed and plan.pass < TRIMS then
-        plan.pass, plan.n, plan.changed = plan.pass + 1, 1, nil
-      else
-        plan.stage, plan.n = "corners", 1
+local function WayCost(plan, a, b, must)
+  local way = Way(plan, a, b, must)
+  if not way then return nil end
+  local cost = 0
+  for i = 1, getn(way) do
+    cost = cost + Line(plan, a, way[i]) + CORNER
+    a = way[i]
+  end
+  return cost + Line(plan, a, b)
+end
+
+local function Turn(plan, a, b, c)
+  local cx, cy = plan.grid.cx, plan.grid.cy
+  local x, y = cx[b], cy[b]
+  local x1, y1, x2, y2 = x - cx[a], y - cy[a], cx[c] - x, cy[c] - y
+  local len = (x1 * x1 + y1 * y1) * (x2 * x2 + y2 * y2)
+  if len == 0 then return 0 end
+  local q = (1 - (x1 * x2 + y1 * y2) / sqrt(len)) / 2
+  return TURN * q * q + CORNER
+end
+
+local function Cost(plan, loop)
+  local n, cost = getn(loop), 0
+  local a, b = loop[n - 1], loop[n]
+  for i = 1, n do
+    local c = loop[i]
+    cost = cost + Line(plan, b, c) + Turn(plan, a, b, c)
+    a, b = b, c
+  end
+  plan.work = plan.work + n / 3
+  return cost
+end
+
+-- seen[id]: from how many lines of the loop is this spawn in sight?
+local function Look(plan, seen, a, b, by)
+  local list = Seen(plan, a, b)
+  for i = 1, getn(list) do
+    seen[list[i]] = seen[list[i]] + by
+  end
+end
+
+local function Count(plan, loop)
+  local seen, n = {}, getn(loop)
+  for id = 1, getn(plan.spawns) do seen[id] = 0 end
+  for i = 1, n do Look(plan, seen, loop[i], loop[i == n and 1 or i + 1], 1) end
+  plan.work = plan.work + n / 2 + 10
+  return seen
+end
+
+-- a loop through these cells, with the ways between them. fresh: collects
+-- the cells next to a gap that got closed.
+local function Close(plan, cells, fresh, must)
+  local loop, n = {}, getn(cells)
+  for i = 1, n do
+    local a, b = cells[i], cells[i == n and 1 or i + 1]
+    if a ~= b then
+      insert(loop, a)
+      if not Line(plan, a, b) or fresh and fresh[a] and fresh[b] then
+        local way = Way(plan, a, b, must)
+        if not way then return nil end
+        for k = 1, getn(way) do
+          insert(loop, way[k])
+          if fresh then fresh[way[k]] = true end
+        end
       end
+    end
+  end
+  return getn(loop) > 2 and loop or nil
+end
+
+-- add spawn `id` to the loop where it costs the least
+local function Add(plan, loop, seen, fresh, id, must)
+  local grid, s, n = plan.grid, plan.spawns[id], getn(loop)
+  local cx, cy, code, w = grid.cx, grid.cy, grid.code, grid.w
+  local picks = {}
+  for i = 1, n do
+    local a, b = loop[i], loop[i == n and 1 or i + 1]
+    local ax, ay = cx[a], cy[a]
+    local dx, dy = cx[b] - ax, cy[b] - ay
+    local len = dx * dx + dy * dy
+    local t = len > 0 and ((s.x - ax) * dx + (s.y - ay) * dy) / len or 0
+    if t > 1 then t = 1 elseif t < 0 then t = 0 end
+    -- from the closest point of this line, walk until the spawn is in sight
+    local px, py = ax + dx * t - s.x, ay + dy * t - s.y
+    local d = sqrt(px * px + py * py)
+    local f = d > 0 and math.min(1, (s.need - 0.4) / d) or 0
+    px, py = s.x + px * f, s.y + py * f
+    local ex, ey, gx, gy = px - ax, py - ay, px - ax - dx, py - ay - dy
+    local there, back = sqrt(ex * ex + ey * ey), sqrt(gx * gx + gy * gy)
+    if d > s.need then
+      there = math.max(there, Apart(plan, a, s.cell) - s.need)
+      back = math.max(back, Apart(plan, s.cell, b) - s.need)
+    end
+    local cost = there + back - sqrt(len)
+    -- keep the best three
+    local k = getn(picks)
+    if k < 3 or cost < picks[3].cost then
+      picks[k < 3 and k + 1 or 3] = { cost = cost, i = i, x = px, y = py }
+      k = getn(picks)
+      while k > 1 and picks[k].cost < picks[k - 1].cost do
+        picks[k], picks[k - 1] = picks[k - 1], picks[k]
+        k = k - 1
+      end
+    end
+  end
+  plan.work = plan.work + n * 0.7
+
+  local best
+  for round = 1, must and 2 or 1 do
+    for _, pick in ipairs(picks) do
+      if not best or pick.cost < best.cost then
+        local cell = s.cell
+        local x, y = floor(pick.x + 0.5), floor(pick.y + 0.5)
+        for k = 0, 24 do
+          -- the cell there, or one close to it, in sight of the spawn
+          local dx, dy = math.mod(k + 2, 5) - 2, math.mod(floor(k / 5) + 2, 5) - 2
+          dx = dx > 2 and dx - 5 or dx
+          local c = (y + dy) * w + x + dx + 1
+          if code[c] and cx[c] == x + dx then
+            local ex, ey = x + dx - s.x, y + dy - s.y
+            if ex * ex + ey * ey <= s.need * s.need then cell = c break end
+          end
+        end
+        local a, b = loop[pick.i], loop[pick.i == n and 1 or pick.i + 1]
+        if a ~= cell and b ~= cell then
+          local there = WayCost(plan, a, cell, round == 2)
+          local back = there and WayCost(plan, cell, b, round == 2)
+          if back then
+            local cost = there + back - Line(plan, a, b)
+            if not best or cost < best.cost then best = { cost = cost, i = pick.i, cell = cell } end
+          end
+        end
+      end
+    end
+    if best then break end
+  end
+  if not best then return false end
+
+  local i, cell = best.i, best.cell
+  local a, b = loop[i], loop[i == n and 1 or i + 1]
+  Look(plan, seen, a, b, -1)
+  fresh[a], fresh[b], fresh[cell] = true, true, true
+  local at, last = i, a
+  local function Put(c)
+    Look(plan, seen, last, c, 1)
+    at, last = at + 1, c
+    insert(loop, at, c)
+    fresh[c] = true
+  end
+  for _, c in ipairs(Way(plan, a, cell)) do Put(c) end
+  Put(cell)
+  for _, c in ipairs(Way(plan, cell, b)) do Put(c) end
+  Look(plan, seen, last, b, 1)
+  return true
+end
+
+-- add everything that is out of sight, the farthest from the loop first
+local function Fill(plan, loop, seen, fresh, must, limit)
+  local cx, cy, spawns = plan.grid.cx, plan.grid.cy, plan.spawns
+  local rounds = 0
+  while true do
+    local far, id, start = -1, nil, not must and Random(plan, getn(spawns)) or 0
+    -- now and then any of them, for other loops than the obvious one
+    local hasty = not must and Random(plan, 2) == 1
+    for j = 1, getn(spawns) do
+      local k = math.mod(j + start, getn(spawns)) + 1
+      local s = spawns[k]
+      if s.cell and seen[k] == 0 then
+        local d = 1e9
+        for i = 1, getn(loop) do
+          local dx, dy = cx[loop[i]] - s.x, cy[loop[i]] - s.y
+          local e = dx * dx + dy * dy
+          if e < d then d = e end
+        end
+        plan.work = plan.work + getn(loop) / 6
+        if d > far then far, id = d, k end
+        if hasty then break end
+      end
+    end
+    if not id then return true end
+    if rounds == limit then return false end
+    if not Add(plan, loop, seen, fresh, id, must) then
+      if not must then return false end
+      spawns[id].cell = nil -- no way there on foot
+    end
+    rounds = rounds + 1
+  end
+end
+
+-- drop or move the corners in `fresh`, as long as the loop gets better and
+-- nothing gets out of sight
+local STEPS = { 4, 2, 1 }
+local function Tidy(plan, loop, seen, fresh)
+  local grid, spawns = plan.grid, plan.spawns
+  local cx, cy, code, w, h = grid.cx, grid.cy, grid.code, grid.w, grid.h
+  local i, idle = 1, 0
+  while idle < getn(loop) and getn(loop) > 4 do
+    local n = getn(loop)
+    if i > n then i = 1 end
+    local o = loop[i]
+    if not fresh[o] then
+      idle = idle + 1
+      i = i + 1
+    else
+      fresh[o] = nil
+      idle = 0
+      local z, a = loop[i > 2 and i - 2 or i - 2 + n], loop[i > 1 and i - 1 or n]
+      local b, y = loop[i < n and i + 1 or 1], loop[i < n - 1 and i + 2 or i + 2 - n]
+      -- what only these two lines see
+      Look(plan, seen, a, o, -1)
+      Look(plan, seen, o, b, -1)
+      local open, mark = {}, {}
+      for k = 1, 2 do
+        local list = Seen(plan, k == 1 and a or b, o)
+        for j = 1, getn(list) do
+          local id = list[j]
+          if seen[id] == 0 and not mark[id] then
+            mark[id] = true
+            insert(open, spawns[id])
+          end
+        end
+      end
+      local function Sees(p, c, q)
+        local x, y = cx[c], cy[c]
+        for j = 1, getn(open) do
+          local s, hit = open[j], false
+          for k = 1, 2 do
+            local e = k == 1 and p or q
+            local dx, dy, px, py = cx[e] - x, cy[e] - y, s.x - x, s.y - y
+            local len = dx * dx + dy * dy
+            local t = len > 0 and (px * dx + py * dy) / len or 0
+            if t > 1 then t = 1 elseif t < 0 then t = 0 end
+            px, py = px - dx * t, py - dy * t
+            if px * px + py * py <= s.need * s.need then hit = true break end
+          end
+          if not hit then return false end
+        end
+        return true
+      end
+
+      local now = Line(plan, a, o) + Line(plan, o, b) + Turn(plan, z, a, o) + Turn(plan, a, o, b) + Turn(plan, o, b, y)
+      local drop = a ~= b and Line(plan, a, b)
+      if a == b and Sees(a, a, a) then
+        -- there and back for nothing
+        table.remove(loop, i)
+        table.remove(loop, i > getn(loop) and 1 or i)
+        fresh[a] = true
+        i = math.max(1, i - 2)
+      elseif drop and drop + Turn(plan, z, a, b) + Turn(plan, a, b, y) < now and Sees(a, a, b) then
+        table.remove(loop, i)
+        fresh[a], fresh[b] = true, true
+        Look(plan, seen, a, b, 1)
+        i = math.max(1, i - 1)
+      else
+        local best = o
+        for k = 1, 3 do
+          local step, more = STEPS[k], true
+          while more do
+            more = false
+            local x, y0 = cx[best], cy[best]
+            for dy = -step, step, step do
+              for dx = -step, step, step do
+                local nx, ny = x + dx, y0 + dy
+                local c = ny * w + nx + 1
+                if nx >= 0 and ny >= 0 and nx < w and ny < h and code[c] and c ~= a and c ~= b then
+                  local ex, ey, gx, gy = cx[a] - nx, cy[a] - ny, cx[b] - nx, cy[b] - ny
+                  if sqrt(ex * ex + ey * ey) + sqrt(gx * gx + gy * gy) < now then
+                    local l1 = Line(plan, a, c)
+                    local l2 = l1 and l1 < now and Line(plan, c, b)
+                    if l2 and l1 + l2 < now then
+                      local cost = l1 + l2 + Turn(plan, z, a, c) + Turn(plan, a, c, b) + Turn(plan, c, b, y)
+                      if cost < now - 0.001 and Sees(a, c, b) then
+                        now, best, more = cost, c, true
+                      end
+                    end
+                  end
+                end
+              end
+            end
+            plan.work = plan.work + 12
+          end
+        end
+        loop[i] = best
+        Look(plan, seen, a, best, 1)
+        Look(plan, seen, best, b, 1)
+        if best ~= o then fresh[a], fresh[b], fresh[best] = true, true, true end
+        i = i + 1
+      end
+    end
+  end
+end
+
+-- walking distances from a few spawns far apart, three of them are the
+-- first loop
+local function Marks(plan, budget)
+  local grid, spawns, marks = plan.grid, plan.spawns, plan.marks
+  if not plan.search then
+    local best, far = nil, -1
+    for _, s in ipairs(spawns) do
+      if s.cell then
+        local d = 1e9
+        for i = 1, getn(marks) do
+          -- the first search only finds the edge to start from
+          if marks[i][s.cell] then d = math.min(d, marks[i][s.cell]) else s.cell = nil break end
+        end
+        if s.cell and d > far then best, far = s.cell, d end
+      end
+    end
+    if not best then
+      plan.failed, plan.stage = true, "done"
       return budget
     end
-    local a, o, b = stops[i == 1 and n or i - 1], stops[i], stops[i == n and 1 or i + 1]
-    if plan.pass > 1 and not a.changed and not o.changed then
-      plan.n = i + 1
-      return budget - 1
-    end
-    job = { a = a, o = o, b = b, open = {}, count = 0, cells = {}, targets = {}, side = 2 }
-    -- what goes out of sight without the two legs of this stop?
-    Look(plan, a, -1)
-    Look(plan, o, -1)
-    for k = 1, 2 do
-      for _, id in ipairs(k == 1 and a.sees or o.sees) do
-        if plan.spawns[id].seen == 0 and not job.open[id] then
-          job.open[id] = true
-          job.count = job.count + 1
-        end
-      end
-    end
-    local w, all = grid.w, grid.field[4]
-    local cy = floor((o.cell - 1) / w)
-    local cx = o.cell - 1 - cy * w
-    for y = math.max(0, cy - WINDOW), math.min(grid.h - 1, cy + WINDOW) do
-      for x = math.max(0, cx - WINDOW), math.min(w - 1, cx + WINDOW) do
-        local cell = y * w + x + 1
-        if grid.code[cell] and all.seen[cell] == all.run then
-          insert(job.cells, cell)
-          job.targets[cell] = true
-        end
-      end
-    end
-    job.want = getn(job.cells)
-    if not job.targets[b.cell] then
-      job.targets[b.cell] = true
-      job.want = job.want + 1
-    end
-    if not job.targets[a.cell] then
-      job.targets[a.cell] = true -- same count for the way back
-      job.want = job.want + 1
-    end
-    plan.job = job
-    return budget - 150
+    plan.start = best
+    plan.search = T.Start(grid, best, {}, 1, 9)
+    grid.field[9] = nil
   end
-
-  local a, o, b = job.a, job.o, job.b
-  local fa, fb = grid.field[2], grid.field[3]
-  if job.side then
-    if not plan.search then
-      plan.search = T.Start(grid, job.side == 2 and a.cell or b.cell, job.targets, job.want, job.side)
-      plan.search.limit = a.d + o.d - (job.least or 0)
+  local left, done = T.Run(plan.search, budget)
+  if not done then return left end
+  local dist = plan.search.field.dist
+  plan.search = nil
+  if plan.edge then
+    insert(marks, dist)
+    insert(plan.edge, plan.start)
+  else
+    plan.edge, plan.marks = {}, { dist }
+    -- start again from the farthest spawn
+    local best, far = plan.start, 0
+    for _, s in ipairs(spawns) do
+      if s.cell and dist[s.cell] and dist[s.cell] > far then best, far = s.cell, dist[s.cell] end
     end
-    local left, done = T.Run(plan.search, budget)
-    if not done then return left end
-    local reached = plan.search.found
-    plan.search = nil
-    if job.side == 2 then
-      if reached[b.cell] and Sees(plan, job.open, job.count, { b.cell, grid.field[2].from }) then
-        AddLeg(plan, a, Chain(grid.field[2], b.cell), grid.field[2].dist[b.cell])
-        table.remove(stops, i)
-        plan.job, plan.changed = nil, true
-        return left - 50
-      end
-      -- no use looking further than the way it is now
-      job.first, job.least = reached, 1e9
-      for _, cell in ipairs(job.cells) do
-        local d = job.first[cell]
-        if d and d < job.least then job.least = d end
-      end
-      job.side = 3
-      return left
-    end
-    job.side = nil
-    local now, list = a.d + o.d, {}
-    fa, fb = grid.field[2], grid.field[3]
-    for _, cell in ipairs(job.cells) do
-      local d = job.first[cell] and reached[cell] and job.first[cell] + reached[cell]
-      if d and d < now then insert(list, d * 1000000 + cell) end
-    end
-    table.sort(list)
-    job.list, job.k = list, 1
-    return left - 300
+    plan.marks = {}
+    plan.start = best
+    plan.edge = {}
+    plan.search = T.Start(grid, best, {}, 1, 9)
+    grid.field[9] = nil
+    return left
   end
-
-  local packed = job.list[job.k]
-  if not packed then
-    Look(plan, a, 1)
-    Look(plan, o, 1)
-    o.changed = nil
-    plan.job, plan.n = nil, i + 1
-    return budget
+  if getn(marks) < MARKS then return left end
+  local a, b, c = plan.edge[1], plan.edge[2], plan.edge[3]
+  plan.loop = a ~= b and b ~= c and a ~= c and Close(plan, { a, b, c }, nil, true)
+  if not plan.loop then
+    plan.failed, plan.stage = true, "done"
+    return left
   end
-  local cell = packed - floor(packed / 1000000) * 1000000
-  if Sees(plan, job.open, job.count, { cell, fa.from }, { cell, fb.from }) then
-    o.cell = cell
-    AddLeg(plan, a, Chain(fa, cell), fa.dist[cell])
-    AddLeg(plan, o, Reversed(Chain(fb, cell)), fb.dist[cell])
-    plan.job, plan.n, plan.changed = nil, i + 1, true
-    return budget - 50
-  end
-  job.k = job.k + 1
-  return budget - 25
+  plan.seen = Count(plan, plan.loop)
+  plan.stage = "grow"
+  return left - 500
 end
 
--- turn the stops into waypoints with a drawn path in between
-local function MakeCorners(plan, budget)
-  local grid, stops, i = plan.grid, plan.stops, plan.n
-  local n = getn(stops)
-  if i == 1 then
-    for _, stop in ipairs(stops) do
-      local x, y = PositionOf(grid, stop.cell)
-      stop.p = { x, y, 0 }
-      plan.cell[stop.p] = stop.cell
+local function Grow(plan, budget)
+  if Fill(plan, plan.loop, plan.seen, {}, true, 1) then
+    plan.stage, plan.n, plan.fresh = "settle", 1, {}
+    for _, c in ipairs(plan.loop) do plan.fresh[c] = true end
+  end
+  return budget
+end
+
+local function Settle(plan, budget)
+  -- a few corners at a time
+  local some, k = {}, 0
+  for c in pairs(plan.fresh) do
+    some[c], k = true, k + 1
+    if k == 6 then break end
+  end
+  if k == 0 then
+    plan.cost = Cost(plan, plan.loop)
+    plan.stage, plan.n, plan.fresh = "uncross", 1, nil
+    return budget
+  end
+  for c in pairs(some) do plan.fresh[c] = nil end
+  Tidy(plan, plan.loop, plan.seen, some)
+  return budget
+end
+
+-- where two lines swap their ends for a shorter loop, turn the part between
+local function Uncross(plan, budget)
+  local loop, i = plan.loop, plan.n
+  local n = getn(loop)
+  if i > n - 2 then
+    if plan.turned and (plan.again or 0) < 3 then
+      plan.turned, plan.n, plan.again = nil, 1, (plan.again or 0) + 1
+      return budget
     end
-    -- each spawn counts for the stop you walk to when you first see it
-    for k, stop in ipairs(stops) do
-      local p = stops[k == n and 1 or k + 1].p
-      for _, id in ipairs(stop.sees) do
-        local s = plan.spawns[id]
-        if not s.counted then
-          s.counted = true
-          p[3] = p[3] + 1
+    plan.turned, plan.again = nil, nil
+    plan.best, plan.bestcost = plan.loop, plan.cost
+    plan.stage, plan.n = plan.round == ROUNDS and "corners" or "improve", 1
+    return budget
+  end
+  plan.n = i + 1
+  local cx, cy = plan.grid.cx, plan.grid.cy
+  local a, b = loop[i], loop[i + 1]
+  local ax, ay, bx, by, ab = cx[a], cy[a], cx[b], cy[b], Line(plan, a, b)
+  for j = i + 2, i == 1 and n - 1 or n do
+    local c, d = loop[j], loop[j == n and 1 or j + 1]
+    local ex, ey, gx, gy = ax - cx[c], ay - cy[c], bx - cx[d], by - cy[d]
+    if sqrt(ex * ex + ey * ey) + sqrt(gx * gx + gy * gy) < ab + Line(plan, c, d) - 0.01 then
+      local cells = {}
+      for k = 1, i do insert(cells, loop[k]) end
+      for k = j, i + 1, -1 do insert(cells, loop[k]) end
+      for k = j + 1, n do insert(cells, loop[k]) end
+      local fresh = { [a] = true, [b] = true, [c] = true, [d] = true }
+      local new = Close(plan, cells, fresh)
+      if new then
+        local seen = Count(plan, new)
+        if Fill(plan, new, seen, fresh, false, 8) then
+          Tidy(plan, new, seen, fresh)
+          local cost = Cost(plan, new)
+          if cost < plan.cost - 0.01 then
+            plan.loop, plan.cost, plan.seen, plan.turned = new, cost, seen, true
+            plan.n = math.max(1, i - 5)
+            return budget
+          end
         end
       end
     end
   end
-  -- first with straight lines wherever the ground allows. A line that takes a
-  -- spawn out of sight follows the measured way more closely after all.
-  if i <= 2 * n then
-    local stop, close = stops[i > n and i - n or i], i > n and 0.8 or nil
-    local a, b = stop.p, stops[i == n and 1 or i == 2 * n and 1 or (i > n and i - n or i) + 1].p
-    plan.n = i + 1
-    if close then
-      local lost
-      for _, id in ipairs(stop.sees) do
-        if not plan.spawns[id].kept then lost = true end
+  plan.work = plan.work + (n - i) / 2
+  return budget
+end
+
+-- take a piece out and close the loop again
+local function Improve(plan, budget)
+  plan.round = (plan.round or 0) + 1
+  local loop, cells, fresh = plan.loop, {}, {}
+  local n = getn(loop)
+  local cx, cy = plan.grid.cx, plan.grid.cy
+  if Random(plan, 2) == 1 then
+    -- a few corners in a row
+    local count, start = math.min(Random(plan, 8), n - 4), Random(plan, n)
+    for i = count, n - 1 do insert(cells, loop[math.mod(start + i - 1, n) + 1]) end
+    fresh[cells[1]], fresh[cells[getn(cells)]] = true, true
+  else
+    -- everything around a spawn
+    local s, r = plan.spawns[Random(plan, getn(plan.spawns))], 7 + Random(plan, 16)
+    local gap
+    for i = 1, n do
+      local c = loop[i]
+      local dx, dy = cx[c] - s.x, cy[c] - s.y
+      if dx * dx + dy * dy > r * r then
+        insert(cells, c)
+        if gap then fresh[c], gap = true, nil end
+      else
+        gap = true
+        if getn(cells) > 0 then fresh[cells[getn(cells)]] = true end
       end
-      if not lost then return budget - 5 end
     end
-    local path = Corners(grid, stop.cells, a[1], a[2], b[1], b[2], close)
+    if gap and cells[1] then fresh[cells[1]] = true end
+  end
+  local new = getn(cells) > 3 and getn(cells) < n and Close(plan, cells, fresh)
+  if new then
+    local seen = Count(plan, new)
+    if Fill(plan, new, seen, fresh, false, 12) and getn(new) > 4 then
+      -- what lies around the piece may have less to see now: look at it too
+      local x0, x1, y0, y1 = 1e9, -1e9, 1e9, -1e9
+      for c in pairs(fresh) do
+        x0, x1 = math.min(x0, cx[c]), math.max(x1, cx[c])
+        y0, y1 = math.min(y0, cy[c]), math.max(y1, cy[c])
+      end
+      for i = 1, getn(new) do
+        local x, y = cx[new[i]], cy[new[i]]
+        if x > x0 - WIDE and x < x1 + WIDE and y > y0 - WIDE and y < y1 + WIDE then fresh[new[i]] = true end
+      end
+      Tidy(plan, new, seen, fresh)
+      local cost = Cost(plan, new)
+      local done = plan.round <= TRY * STARTS and math.mod(plan.round, TRY) / TRY * 0.7 or plan.round / ROUNDS
+      local heat = HEAT * (1 - done) + 0.02
+      if cost < plan.cost - heat * math.log(Random(plan, 10000) / 10001) then
+        plan.loop, plan.cost, plan.seen = new, cost, seen
+        if cost < plan.bestcost - 0.001 then
+          plan.best, plan.bestcost = new, cost
+        end
+      end
+    end
+  end
+  local try = plan.round / TRY
+  if try < STARTS and try == floor(try) then
+    -- build another loop, from other spawns
+    if not plan.kept or plan.bestcost < plan.keptcost then plan.kept, plan.keptcost = plan.best, plan.bestcost end
+    local e = plan.edge
+    local other = Close(plan, { e[try + 1], e[try + 2], e[try + 3] }, nil, true)
+    if other then
+      plan.loop, plan.seen = other, Count(plan, other)
+      plan.stage = "grow"
+    end
+    return budget
+  elseif try == STARTS and plan.kept and plan.keptcost < plan.bestcost then
+    plan.best, plan.bestcost = plan.kept, plan.keptcost
+  end
+  if plan.round == ROUNDS or try == STARTS or math.mod(plan.round, 150) == 0 then
+    plan.loop, plan.cost = plan.best, plan.bestcost
+    plan.seen = Count(plan, plan.loop)
+    plan.stage, plan.fresh = "settle", {}
+    for _, c in ipairs(plan.loop) do plan.fresh[c] = true end
+  end
+  return budget
+end
+
+-- turn the loop into waypoints with a drawn path in between. Not every corner
+-- is a waypoint: only the sharp ones, and one at least every LONG cells. The
+-- arrow would cut across a sharp corner without one, and miss a spawn there.
+local LONG, SHORT = 30, 8
+local function MakeCorners(plan, budget)
+  local grid, loop, seen = plan.grid, plan.best, {}
+  local n, cx, cy = getn(loop), grid.cx, grid.cy
+  local function Point(cell)
+    local x, y = PositionOf(grid, cell)
+    return { x, y, 0 }
+  end
+  local stops, gone = {}, LONG
+  for i = 1, n do
+    local a, b, c = loop[i == 1 and n or i - 1], loop[i], loop[i == n and 1 or i + 1]
+    local x1, y1, x2, y2 = cx[b] - cx[a], cy[b] - cy[a], cx[c] - cx[b], cy[c] - cy[b]
+    local l1, l2 = sqrt(x1 * x1 + y1 * y1), sqrt(x2 * x2 + y2 * y2)
+    gone = gone + l1
+    if gone >= LONG or (x1 * x2 + y1 * y2) < (gone >= SHORT and 0.5 or 0) * l1 * l2 or n <= 6 then
+      insert(stops, i)
+      gone = 0
+    end
+  end
+  local tour, d, count = {}, grid.data, getn(stops)
+  for k = 1, count do
+    local p = Point(loop[stops[k]])
+    tour[k], plan.cell[p] = p, loop[stops[k]]
+  end
+  -- each spawn counts for the waypoint you walk to when you first see it
+  for k = 1, count do
+    local a, b = tour[k], tour[k == count and 1 or k + 1]
+    local path, at, last = { a[1], a[2] }, stops[k], k == count and stops[1] + n or stops[k + 1]
+    while at < last do
+      local from, to = loop[math.mod(at - 1, n) + 1], loop[math.mod(at, n) + 1]
+      for _, id in ipairs(Seen(plan, from, to)) do
+        if not seen[id] then
+          seen[id], plan.spawns[id].counted = true, true
+          b[3] = b[3] + 1
+        end
+      end
+      at = at + 1
+      local x, y = PositionOf(grid, to)
+      insert(path, x)
+      insert(path, y)
+    end
     plan.legs[a] = plan.legs[a] or {}
     plan.legs[a][b] = path
-    local d = grid.data
-    for _, id in ipairs(stop.sees) do
-      local s = plan.spawns[id]
-      for k = 1, getn(path) - 3, 2 do
-        if s.kept then break end
-        local x, y = (path[k] - d.x) / d.sx, (path[k + 1] - d.y) / d.sy
-        local dx, dy = (path[k + 2] - d.x) / d.sx - x, (path[k + 3] - d.y) / d.sy - y
-        local len = dx * dx + dy * dy
-        local t = len > 0 and math.max(0, math.min(1, ((s.x - x) * dx + (s.y - y) * dy) / len)) or 0
-        local ex, ey = x + dx * t - s.x, y + dy * t - s.y
-        s.kept = ex * ex + ey * ey <= (s.need + 0.5) * (s.need + 0.5)
-      end
-    end
-    return budget - 80
   end
 
-  local tour, d = {}, grid.data
-  for k, stop in ipairs(stops) do tour[k] = stop.p end
   -- spawns without a known way there (caves): stops of their own, in a
   -- straight line, close ones together
   local extra = {}
@@ -1048,7 +1433,9 @@ local function MakeCorners(plan, budget)
   end
   plan.tour, plan.new = tour, true
   -- free what is not needed any more
-  plan.spawns, plan.near, plan.stops, plan.raw, plan.best = nil, nil, nil, nil, nil
+  plan.spawns, plan.raw, plan.best, plan.loop, plan.seen = nil, nil, nil, nil, nil
+  plan.lines, plan.segs, plan.ways, plan.buckets, plan.marks = nil, nil, nil, nil, nil
+  plan.dist, plan.from, plan.known, plan.shut = nil, nil, nil, nil
   grid.field = { grid.field[1] }
   plan.stage, plan.n = "done", 1
   return budget - 200
@@ -1061,15 +1448,20 @@ end
 
 local STAGES = {
   measure = Measure, connect = Connect, order = Order, legs = Legs,
-  near = Near, span = Span, pick = Pick, reach = Reach, bend = Bend, trim = Trim, corners = MakeCorners,
+  ready = Ready, near = Near, marks = Marks, grow = Grow, settle = Settle, uncross = Uncross,
+  improve = Improve, corners = MakeCorners,
 }
 
 -- work on a plan for one frame; budget: roughly the number of cells to visit.
 -- Returns true when the plan is ready: plan.tour, T.Leg and T.Walk
 function T.Work(plan, budget)
+  -- a step that took longer than a frame should pays for it in the next ones
+  budget = budget - (plan.debt or 0)
   while budget > 0 and plan.stage ~= "done" do
-    budget = STAGES[plan.stage](plan, budget)
+    plan.work = 0
+    budget = STAGES[plan.stage](plan, budget) - plan.work
   end
+  plan.debt = budget < 0 and -budget or nil
   return plan.stage == "done"
 end
 
