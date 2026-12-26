@@ -1,10 +1,10 @@
 # pfQuest-Router
 
-pfQuest-Router plans a loop past every herb, vein or mob on your pfQuest map and guides you around it. In Winterspring it leads you around mountains and houses. More zones follow. Built for the 1.12.1 client.
+pfQuest-Router plans a loop past the herbs, ore or mobs on your pfQuest map and guides you around it. It works in every zone. In zones with a terrain map, it also leads you around mountains and houses. Winterspring is the first. Built for the 1.12.1 client.
 
-![Loops for Black Lotus and Icecap in Winterspring](images/route-planner.png)
+![A loop over all herbs in Winterspring, first version and now](images/route-planner.png)
 
-*Loops in Winterspring. Blue dots are spawns, light ground is walkable.*
+*All herbs in Winterspring. Left: the first terrain planner walked up to every herb. Right: the loop now passes them within sight. Blue dots are herbs, light ground is walkable.*
 
 ## The route planner
 
@@ -15,15 +15,11 @@ A straight line to the next herb often ends at a cliff. This planner works out w
 - **The line stays calm.** It runs straight where the ground allows and avoids sharp turns.
 - **You choose the distance.** `/pfr sight 100` gives a shorter loop. `/pfr sight 0` leads you to every spawn.
 - **You get back on track.** Step off for a herb and the arrow leads you back to the line.
-- **It works for every search.** Herbs, ore, mobs and chests all use the same planner.
-
-![A loop over all herbs in Winterspring, to every spawn and within sight](images/route-sight.png)
-
-*All herbs in Winterspring. Left: `/pfr sight 0`. Right: the default, 80 yards. Same herbs, 7,800 yards less to walk.*
+- **It plans every search.** Herbs, ore, mobs and chests all use the same planner.
 
 Loop lengths in Winterspring, measured in a simulation:
 
-| Loop | To every spawn | Within sight | Shorter |
+| Loop | To every spawn (`/pfr sight 0`) | Within 80 yards (default) | Shorter |
 |---|---|---|---|
 | All herbs | 25,507 yards | 17,657 yards | 31% |
 | Black Lotus | 18,568 yards | 13,839 yards | 25% |
@@ -34,6 +30,15 @@ The planner needs a terrain map for each zone:
 
 - **Ready:** Winterspring
 - **All other zones:** straight lines between the spawns, until their terrain map is ready
+
+## Best with MinimapHUD
+
+Each addon works on its own. Together you follow your route without looking at the map.
+
+- [MinimapHUD](https://github.com/atomsalign/MinimapHUD) puts your minimap dots around your character, in the middle of your screen. Your route shows there too.
+- `/pfr line` turns on line mode. It hides the arrow and the extra rings. You keep the line, your herb dots and the ring for the next waypoint.
+
+![pfQuest-Router route on the MinimapHUD overlay](images/pfquest-router.png)
 
 ## What it does
 
@@ -67,9 +72,7 @@ Or do both in one step, with the exact name:
 - `/pfr arrow` hides the arrow during routes.
 - When you pick a waypoint on the map, the route continues away from where you stand.
 - Key bindings for reversing the route and skipping a waypoint.
-- Works with the round shape of [MinimapHUD](https://github.com/atomsalign/MinimapHUD).
-
-![pfQuest-Router route on the MinimapHUD overlay](images/pfquest-router.png)
+- The route follows the round shape of MinimapHUD.
 
 ## Requires
 
