@@ -16,6 +16,10 @@ A straight line to the next herb often ends at a cliff. This planner works out w
 - **You get back on track.** Step off for a herb and the arrow leads you back to the line.
 - **It works for every search.** Herbs, ore, mobs and chests all use the same planner.
 
+![A loop over all herbs in Winterspring, to every spawn and within sight](images/route-sight.png)
+
+*All herbs in Winterspring. Left: `/pfr sight 0`. Right: the default, 80 yards. Same herbs, 6,500 yards less to walk.*
+
 Loop lengths in Winterspring, measured in a simulation:
 
 | Loop | To every spawn | Within sight | Shorter |
