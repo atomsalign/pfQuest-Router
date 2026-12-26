@@ -6,9 +6,10 @@ pfQuest-Router turns the spawns on your pfQuest map into a closed loop and guide
 
 ## Changes in this fork
 
-- Routes go around mountains in Winterspring. The loop, the minimap and the arrow follow ground you are able to walk on. A loop over all herbs is 16 percent shorter on foot in a simulation. More zones follow.
+- Routes go around mountains in Winterspring. The loop, the minimap and the arrow follow ground you are able to walk on. More zones follow.
+- The loop passes every spawn within about 80 yards instead of walking up to each one. You see the dot, then you decide to pick it up or walk on. In a simulation, the Winterspring loop over all herbs is 28 percent shorter this way, and 16 percent shorter for Icecap. Works in zones with terrain support.
 - In zones with terrain support, spawns from neighbouring zones stay out of your route.
-- Waypoints count as reached within 40 yards instead of about 1 map unit.
+- Waypoints count as reached within 40 yards instead of about 1 map unit. On loops planned by sight, 20 yards.
 - On the minimap, waypoints show as dotted rings, so your herb and ore dots stay visible. The ring around your next waypoint shows the real arrival range.
 - `/pfr line` shows only the loop and the arrival ring. You follow it or not, as you like.
 - `/pfr arrow` hides the arrow during routes.
@@ -68,10 +69,11 @@ Or do both in one step, with the exact name:
 | `/pfr line` | Line mode on or off. Off by default |
 | `/pfr arrow` | Arrow during routes on or off. On by default |
 | `/pfr terrain` | Planning around mountains on or off, in zones with terrain support. On by default |
+| `/pfr sight <yards>` | How close the loop passes every spawn, in zones with terrain support, default 80. A higher number gives a shorter loop. 0 leads you to every spawn |
 | `/pfr minimap` | Route on the minimap on or off. On by default |
 | `/pfr autodir` | Automatic direction after a map click on or off. On by default |
-| `/pfr arrive <yards>` | How close you get before the route moves on, default 40 |
-| `/pfr radius <n>` | Merge spawns closer than this into one waypoint, default 2 map units. 0 keeps every spawn |
+| `/pfr arrive <yards>` | How close you get before the route moves on, default 40, or 20 on loops planned by sight |
+| `/pfr radius <n>` | Merge spawns closer than this into one waypoint, default 2 map units. 0 keeps every spawn. Not used on loops planned by sight |
 | `/pfr debug` | Explain every waypoint change in chat. Off by default |
 
 ## Good to know
@@ -82,7 +84,10 @@ Or do both in one step, with the exact name:
 - `/reload` and logging out clear the active route. Save it to keep it. All your characters share saved routes.
 - A saved route brings back the loop, not the pfQuest pins. Search with `/db` again to see those.
 - `/pfr start` uses every search result on the map except quests. Run `/db clean` first when old searches still show.
-- Removing or adding a waypoint plans the loop again, so the order changes. Your current target stays.
+- Planning takes about 15 seconds. A straight route shows until then. Wait for the message in chat before you remove waypoints.
+- A waypoint covers all spawns near it. Remove it and you miss those too.
+- On all other routes, removing or adding a waypoint plans the loop again, so the order changes. Your current target stays.
+- `/pfr sight` applies to new routes. Saved routes keep their loop. Start and save again to get the shorter one.
 - `/pfr radius` rebuilds the route and brings removed waypoints back.
 
 ## Credits

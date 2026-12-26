@@ -16,6 +16,12 @@ local DEFAULT_RADIUS = 2 -- map units; spawns closer than this share a waypoint
 -- how close (in yards) you must get to a waypoint before the route moves on.
 -- ~40 yards is about where you can see a herb/ore/mob there, or that it's gone.
 local DEFAULT_ARRIVE = 40
+-- the waypoints of a loop planned by sight are its corners: turning early
+-- there would take spawns out of sight again
+local SIGHT_ARRIVE = 20
+-- a route around mountains passes every spawn within this many yards, close
+-- enough to see its dot on the minimap. Dots show up from about 115 yards.
+local DEFAULT_SIGHT = 80
 local TWO_OPT_PASSES = 20
 -- cells the route planner visits per frame, see terrain.lua
 local PLAN_BUDGET = 1400
@@ -59,8 +65,12 @@ local function Radius()
   return tonumber(pfQuestRouter_data.radius) or DEFAULT_RADIUS
 end
 
+local function Sight()
+  return tonumber(pfQuestRouter_data.sight) or DEFAULT_SIGHT
+end
+
 local function ArrivalYards()
-  return tonumber(pfQuestRouter_data.arrive) or DEFAULT_ARRIVE
+  return tonumber(pfQuestRouter_data.arrive) or route and route.sight and SIGHT_ARRIVE or DEFAULT_ARRIVE
 end
 
 -- distance in yards when pfQuest knows the zone size, else nil
@@ -290,10 +300,17 @@ end
 
 -- plan the route around mountains; the straight route stays until it is ready
 -- order: keep this loop order (saved routes), or nil for the shortest one
-local function StartPlan(order)
+-- touch: visit every waypoint, even when a loop past them is set
+local function StartPlan(order, touch)
   local grid = Terrain(route.zone)
   route.plan, route.guide = nil, nil
-  if grid and getn(route.all) < 1000 then
+  if not grid then
+    return
+  end
+  if not order and not touch and Sight() > 0 then
+    route.plan = pfQuestRouterTerrain.PlanSight(grid, route.raw, Sight())
+  end
+  if not route.plan and getn(route.all) < 1000 then
     route.plan = pfQuestRouterTerrain.Plan(grid, route.all, order)
   end
 end
@@ -379,8 +396,18 @@ local function Save(name)
     order[id] = index[p]
   end
 
+  -- a loop planned by sight depends on the exact way between its waypoints
+  local legs
+  if route.sight and route.plan and route.plan.stage == "done" then
+    legs = {}
+    for id, a in ipairs(route.points) do
+      local b = route.points[id == getn(route.points) and 1 or id + 1]
+      legs[id] = pfQuestRouterTerrain.Leg(route.plan, a, b) or false
+    end
+  end
+
   local overwrite = pfQuestRouter_routes[name]
-  pfQuestRouter_routes[name] = { zone = route.zone, raw = route.raw, all = all, order = order }
+  pfQuestRouter_routes[name] = { zone = route.zone, raw = route.raw, all = all, order = order, sight = route.sight, legs = legs }
   route.name = name
   Report(overwrite and "Saved (replaced)" or "Saved")
   return true
@@ -402,7 +429,7 @@ local function Load(name)
     points[id] = all[from]
   end
 
-  route = { name = name, zone = saved.zone, raw = saved.raw, all = all, points = points, cur = 1 }
+  route = { name = name, zone = saved.zone, raw = saved.raw, all = all, points = points, cur = 1, sight = saved.sight }
 
   local px, py = PlayerPos(saved.zone)
   if px then
@@ -414,6 +441,13 @@ local function Load(name)
   router.redraw, router.miniredraw = true, true
 
   StartPlan(points)
+  if route.plan and saved.legs then
+    for id, a in ipairs(points) do
+      if saved.legs[id] then
+        pfQuestRouterTerrain.SetLeg(route.plan, a, points[id == getn(points) and 1 or id + 1], saved.legs[id])
+      end
+    end
+  end
   Report("Loaded")
   return true
 end
@@ -527,6 +561,10 @@ end
 
 -- take a waypoint out of the loop, or put it back in
 local function Toggle(p)
+  if route.plan and route.plan.raw then
+    Print("Still planning. Try again in a moment.")
+    return
+  end
   if not p.off and getn(route.points) <= 1 then
     Print("Can't remove the last waypoint, use |cff33ffcc/pfr stop|r instead.")
     return
@@ -538,7 +576,11 @@ local function Toggle(p)
   p.off = not p.off or nil
 
   -- keep walking the same way round
-  local points = Tour(Active(route.all))
+  -- a loop planned by sight keeps its order: all is in that order
+  local points = Active(route.all)
+  if not route.sight then
+    points = Tour(points)
+  end
   if area * Area(points) < 0 then
     ReverseList(points)
   end
@@ -566,7 +608,7 @@ local function Toggle(p)
   local plan = route.plan
   if plan and plan.stage ~= "measure" and plan.stage ~= "connect" then
     -- walking distances are known: only the order and new legs are missing
-    pfQuestRouterTerrain.Reorder(plan)
+    pfQuestRouterTerrain.Reorder(plan, route.sight and rotated or nil)
   end
 
   Debug(
@@ -634,6 +676,10 @@ end
 -- the plan is ready: take over its order, keep the target and the direction
 local function UsePlan()
   local plan = route.plan
+  if plan.failed then
+    StartPlan(nil, true)
+    return
+  end
   local target = route.points[route.cur]
   local area = Area(route.points)
   local points = {}
@@ -644,10 +690,63 @@ local function UsePlan()
     ReverseList(points)
   end
   route.points = points
-  route.cur = IndexOf(target) or 1
+  if plan.new then
+    -- new waypoints: go on with the closest one
+    plan.new = nil
+    route.all, route.sight = plan.all, true
+    router.visited = nil
+    local px, py = PlayerPos(route.zone)
+    route.cur = px and Nearest(points, px, py) or Nearest(points, target[1], target[2])
+  else
+    route.cur = IndexOf(target) or 1
+  end
   router.redraw, router.miniredraw = true, true
   Report(route.note or "Route planned around the mountains")
   route.note = nil
+end
+
+-- a loop planned by sight only works on its own line: lead back to the closest
+-- point of the leg to the target, and along the leg from there
+local function Rejoin(plan, guide, px, py)
+  local n = getn(route.points)
+  local from, target = route.points[Wrap(route.cur - 1)], guide.target
+  local leg = n > 1 and pfQuestRouterTerrain.Leg(plan, from, target)
+  if not leg then
+    return
+  end
+
+  -- legs are stored one way round
+  local path, count = {}, getn(leg)
+  local back = leg[1] ~= from[1] or leg[2] ~= from[2]
+  for i = 1, count - 1, 2 do
+    local k = back and count - i or i
+    insert(path, leg[k])
+    insert(path, leg[k + 1])
+  end
+
+  local best, bestdist, jx, jy
+  for i = 1, count - 3, 2 do
+    local ax, ay = path[i], path[i + 1]
+    local dx, dy = (path[i + 2] - ax) * 1.5, path[i + 3] - ay
+    local len = dx * dx + dy * dy
+    local t = len > 0 and max(0, min(1, ((px - ax) * 1.5 * dx + (py - ay) * dy) / len)) or 0
+    local x, y = ax + (path[i + 2] - ax) * t, ay + (path[i + 3] - ay) * t
+    local d = Dist(px, py, x, y)
+    if not bestdist or d <= bestdist then
+      best, bestdist, jx, jy = i, d, x, y
+    end
+  end
+  if bestdist < 0.8 then
+    guide.path = path
+    return
+  end
+  local cell = pfQuestRouterTerrain.Snap(plan.grid, jx, jy)
+  if cell then
+    guide.cell, guide.jx, guide.jy, guide.after = cell, jx, jy, {}
+    for i = best + 2, count do
+      insert(guide.after, path[i])
+    end
+  end
 end
 
 -- the way from the player to the target, for the arrow. Found again for a new
@@ -666,9 +765,13 @@ local function Guide(px, py)
   if guide and guide.search then
     local _, done = pfQuestRouterTerrain.Run(guide.search, PLAN_BUDGET)
     if done then
-      guide.path = pfQuestRouterTerrain.Path(guide.search, guide.cell, guide.x, guide.y, target[1], target[2])
+      guide.path = pfQuestRouterTerrain.Path(guide.search, guide.cell, guide.x, guide.y, guide.jx, guide.jy)
+      if guide.path and guide.after then
+        for _, v in ipairs(guide.after) do
+          insert(guide.path, v)
+        end
+      end
       guide.search = nil
-      guide.at = 1
     end
   end
 
@@ -703,8 +806,12 @@ local function Guide(px, py)
   if not guide or (not guide.search and guide.lost and guide.time + 2 < GetTime()) then
     local from = pfQuestRouterTerrain.Snap(plan.grid, px, py)
     local cell = plan.cell[target]
-    local fresh = { target = target, cell = cell, x = px, y = py, time = GetTime() }
-    if from and cell then
+    local fresh = { target = target, cell = cell, x = px, y = py, jx = target[1], jy = target[2], time = GetTime() }
+    if route.sight then
+      Rejoin(plan, fresh, px, py)
+      cell = fresh.cell
+    end
+    if from and cell and not fresh.path then
       fresh.search = pfQuestRouterTerrain.Start(plan.grid, from, { [cell] = true }, 1)
     end
     -- keep showing the old way until the new one is there
@@ -1307,6 +1414,10 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
         .. ")"
     )
     DEFAULT_CHAT_FRAME:AddMessage(
+      "|cff33ffcc/pfr|cffffffff sight <yards> |cffcccccc - Pass every spawn within this distance, 0 to walk up to all of them (current: "
+        .. Sight() .. ")"
+    )
+    DEFAULT_CHAT_FRAME:AddMessage(
       "|cff33ffcc/pfr|cffffffff minimap |cffcccccc - Draw the route on the minimap (current: "
         .. (pfQuestRouter_data.minimap == false and "off" or "on")
         .. ")"
@@ -1410,6 +1521,21 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     end
     pfQuestRouter_data.arrive = value
     Print("Waypoints now count as reached within " .. value .. " yards.")
+    return
+  end
+
+  if cmd == "sight" then
+    local value = tonumber(rest)
+    if not value or value < 0 or value > 200 then
+      Print("Usage: |cff33ffcc/pfr sight <yards>|r, 0 to 200 (current: " .. Sight() .. ")")
+      return
+    end
+    pfQuestRouter_data.sight = value ~= DEFAULT_SIGHT and value or nil
+    Print(value > 0 and "Routes around mountains now pass every spawn within " .. value .. " yards."
+      or "Routes around mountains now walk up to every spawn.")
+    if route and Terrain(route.zone) then
+      Build(route.name, route.zone, route.raw)
+    end
     return
   end
 
