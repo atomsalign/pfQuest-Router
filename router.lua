@@ -330,7 +330,7 @@ local function Build(name, zone, raw)
       end
     end
     if getn(inside) == 0 then
-      Print("All of these spawns are in a neighbouring zone. Open that zone's map.")
+      Print("No way on foot to these spawns, or they are in a neighbouring zone. Try that zone's map.")
       return nil
     end
     raw = inside
@@ -356,7 +356,7 @@ local function Build(name, zone, raw)
 
   StartPlan()
   if skipped > 0 then
-    Print(skipped .. (skipped == 1 and " spawn" or " spawns") .. " in a neighbouring zone left out.")
+    Print(skipped .. (skipped == 1 and " spawn" or " spawns") .. " left out: in a neighbouring zone, or no way there on foot.")
   end
   if route.plan then
     Print("Planning the way around the mountains...")

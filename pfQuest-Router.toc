@@ -1,12 +1,65 @@
 ## Interface: 11200
 ## Title: |cff33ffccpf|cffffffffQuest |cffcccccc[Router]
 ## Notes: Builds a looping grind route from pfQuest database spawn points and guides you along it with the arrow
-## Version: 1.7.0
+## Version: 1.8.0
 ## Dependencies: pfQuest
 ## OptionalDeps: pfQuest-octo
 ## SavedVariables: pfQuestRouter_routes
 ## SavedVariablesPerCharacter: pfQuestRouter_data
 
+terrain\alahthalas.lua
+terrain\alteracmountains.lua
+terrain\arathihighlands.lua
+terrain\ashenvale.lua
+terrain\azshara.lua
+terrain\badlands.lua
+terrain\balor.lua
+terrain\barrens.lua
+terrain\blackstoneisland.lua
+terrain\blastedlands.lua
+terrain\burningsteppes.lua
+terrain\darkshore.lua
+terrain\deadwindpass.lua
+terrain\desolace.lua
+terrain\dunmorogh.lua
+terrain\durotar.lua
+terrain\duskwood.lua
+terrain\dustwallowmarsh.lua
+terrain\easternplaguelands.lua
+terrain\elwynnforest.lua
+terrain\felwood.lua
+terrain\feralas.lua
+terrain\gillijimsisle.lua
+terrain\gilneas.lua
+terrain\grimreaches.lua
+terrain\hillsbradfoothills.lua
+terrain\hinterlands.lua
+terrain\hyjal.lua
+terrain\icepointrock.lua
+terrain\lapidisisle.lua
+terrain\lochmodan.lua
+terrain\moonglade.lua
+terrain\moonwhispercoast.lua
+terrain\mulgore.lua
+terrain\northwind.lua
+terrain\redridgemountains.lua
+terrain\scarletenclave.lua
+terrain\searinggorge.lua
+terrain\silithus.lua
+terrain\silverpineforest.lua
+terrain\stonetalonmountains.lua
+terrain\stranglethornvale.lua
+terrain\swampofsorrows.lua
+terrain\tanaris.lua
+terrain\telabim.lua
+terrain\teldrassil.lua
+terrain\thalassianhighlands.lua
+terrain\thousandneedles.lua
+terrain\tirisfalglades.lua
+terrain\ungorocrater.lua
+terrain\westernplaguelands.lua
+terrain\westfall.lua
+terrain\wetlands.lua
 terrain\winterspring.lua
 terrain.lua
 router.lua
