@@ -317,7 +317,14 @@ local function StartPlan(order, touch)
   end
 end
 
-local function Build(name, zone, raw)
+-- again: the same route once more, so stay on the same land
+local function Build(name, zone, raw, again)
+  local sx, sy
+  if not again then
+    sx, sy = PlayerPos(zone)
+  end
+  pfQuestRouterTerrain.Choose(zone, sx, sy, raw)
+
   -- zone maps show corners of the neighbouring zones: leave those spawns out
   local grid, skipped = Terrain(zone), 0
   if grid then
@@ -331,6 +338,9 @@ local function Build(name, zone, raw)
     end
     if getn(inside) == 0 then
       Print("No way on foot to these spawns, or they are in a neighbouring zone. Try that zone's map.")
+      if route then -- the old route goes on, on its own land
+        pfQuestRouterTerrain.Choose(route.zone, nil, nil, route.raw)
+      end
       return nil
     end
     raw = inside
@@ -432,6 +442,8 @@ local function Load(name)
   end
 
   route = { name = name, zone = saved.zone, raw = saved.raw, all = all, points = points, cur = 1, sight = saved.sight }
+
+  pfQuestRouterTerrain.Choose(saved.zone, nil, nil, saved.raw or saved.all)
 
   local px, py = PlayerPos(saved.zone)
   if px then
@@ -1536,7 +1548,7 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     Print(value > 0 and "Routes around mountains now pass every spawn within " .. value .. " yards."
       or "Routes around mountains now walk up to every spawn.")
     if route and Terrain(route.zone) then
-      Build(route.name, route.zone, route.raw)
+      Build(route.name, route.zone, route.raw, true)
     end
     return
   end
@@ -1551,7 +1563,7 @@ SlashCmdList["PFQUESTROUTER"] = function(input)
     pfQuestRouter_data.radius = value
     Print("Radius set to " .. value .. ".")
     if route then
-      Build(route.name, route.zone, route.raw)
+      Build(route.name, route.zone, route.raw, true)
     end
     return
   end

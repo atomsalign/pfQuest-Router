@@ -47,15 +47,7 @@ end
 local grids = {}
 
 -- code[i]: walkable cell, inside[i]: cell belongs to the zone
-function T.Grid(zone)
-  local data = pfQuestRouter_terrain[zone]
-  if not data then
-    return nil
-  end
-  if grids[zone] then
-    return grids[zone]
-  end
-
+local function Decode(data)
   local grid = { data = data, w = data.w, h = data.h, code = {}, inside = {}, field = {} }
   local code, inside = grid.code, grid.inside
   for y = 1, data.h do
@@ -79,8 +71,25 @@ function T.Grid(zone)
     end
   end
 
-  grids = { [zone] = grid } -- keep one zone in memory
   return grid
+end
+
+-- A zone made of lands with water between them has one map per land, in
+-- `parts`. T.Choose picks the one to use.
+local chosen = {}
+
+function T.Grid(zone)
+  local data = pfQuestRouter_terrain[zone]
+  if data and data.parts then
+    data = data.parts[chosen[zone] or 1]
+  end
+  if not data then
+    return nil
+  end
+  if not grids[zone] or grids[zone].data ~= data then
+    grids = { [zone] = Decode(data) } -- keep one zone in memory
+  end
+  return grids[zone]
 end
 
 local function CellOf(grid, x, y)
@@ -127,6 +136,41 @@ end
 -- neighbouring zones, and pfQuest lists the spawns there too.
 function T.InZone(grid, x, y)
   return Closest(grid, grid.inside, x, y, 2) ~= nil
+end
+
+-- pick the land the player stands on, or without a position (x, y) the land
+-- with most of the spawns
+function T.Choose(zone, x, y, raw)
+  local data = pfQuestRouter_terrain[zone]
+  if not data or not data.parts then
+    return
+  end
+  local best, most
+  for id, part in ipairs(data.parts) do
+    local grid, score = Decode(part), nil
+    if x then
+      local cell = Closest(grid, grid.code, x, y, 8) or Closest(grid, grid.code, x, y, 60)
+      if cell then
+        local cx, cy = PositionOf(grid, cell)
+        local dx, dy = (cx - x) / part.sx, (cy - y) / part.sy
+        score = -(dx * dx + dy * dy)
+      end
+    else
+      score = 0
+      for _, p in ipairs(raw) do
+        if T.InZone(grid, p[1], p[2]) then
+          score = score + 1
+        end
+      end
+    end
+    if score and (not most or score > most) then
+      best, most = id, score
+    end
+  end
+  if not best and x then
+    return T.Choose(zone, nil, nil, raw)
+  end
+  chosen[zone] = best
 end
 
 -- search -------------------------------------------------------------------------
@@ -1276,7 +1320,7 @@ local function Improve(plan, budget)
   local cx, cy = plan.grid.cx, plan.grid.cy
   if Random(plan, 2) == 1 then
     -- a few corners in a row
-    local count, start = math.min(Random(plan, 8), n - 4), Random(plan, n)
+    local count, start = math.max(0, math.min(Random(plan, 8), n - 4)), Random(plan, n)
     for i = count, n - 1 do insert(cells, loop[math.mod(start + i - 1, n) + 1]) end
     fresh[cells[1]], fresh[cells[getn(cells)]] = true, true
   else
