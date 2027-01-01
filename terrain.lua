@@ -614,7 +614,8 @@ end
 -- spawn that is not in sight yet gets added where that costs the least. Then
 -- it is improved: take a piece out, close the gap in the cheapest way, pull
 -- the lines straight, and keep the result when the loop got better. Sharp
--- turns count as extra yards, so the loop flows. This happens for three
+-- turns count as extra yards, so the loop flows. So does coming back to an
+-- area, so the loop finishes one before it leaves. This happens for three
 -- different loops, and the best of them goes on.
 
 local TURN = 10            -- what a full turn-around costs, in cells
@@ -628,6 +629,10 @@ local WIDE = 12           -- how far around a changed piece to look again, in ce
 local ROUND = 2000        -- give a round up after this much work, for smooth frames
 local MARKS = 5           -- spawns with a known walking distance to every cell
 local MAX_SPAWNS = 700
+local SPLIT = 2           -- what it costs to pick up two close spawns far apart in time, in cells
+local REACH = 20          -- spawns this close belong together, in cells
+local MOST = 4            -- a spawn belongs with this many others
+local NEAR, FULL = 20, 60 -- picked up within NEAR cells of walking: free, from FULL: the full cost
 local BUCKET = 8          -- spawns are looked up in squares of this many cells
 
 -- raw: every spawn { x, y }. Returns nil when there is too little to plan.
@@ -913,7 +918,99 @@ local function Turn(plan, a, b, c)
   return TURN * q * q + CORNER
 end
 
-local function Cost(plan, loop)
+-- which spawns belong together: close on foot, so the loop should finish one
+-- area before it leaves for the next
+local function Links(plan, budget)
+  local id = plan.n
+  local s = plan.spawns[id]
+  if not s then
+    plan.stage, plan.n = "grow", 0
+    return budget
+  end
+  plan.links = plan.links or {}
+  if s.cell then
+    local near = {}
+    for by = floor((s.y - REACH) / BUCKET), floor((s.y + REACH) / BUCKET) do
+      for bx = floor((s.x - REACH) / BUCKET), floor((s.x + REACH) / BUCKET) do
+        for _, o in ipairs(plan.buckets[by * 1000 + bx] or {}) do
+          local t = plan.spawns[o]
+          if o ~= id and t.cell then
+            local dx, dy = s.x - t.x, s.y - t.y
+            if dx * dx + dy * dy <= REACH * REACH then
+              local d = Apart(plan, s.cell, t.cell)
+              if d <= REACH then insert(near, { o, d }) end
+            end
+          end
+        end
+      end
+    end
+    table.sort(near, function(a, b) if a[2] ~= b[2] then return a[2] < b[2] end return a[1] < b[1] end)
+    for k = 1, math.min(MOST, getn(near)) do
+      local o, d = near[k][1], near[k][2]
+      local key = math.min(id, o) * 1000 + math.max(id, o)
+      if not plan.links[key] then
+        plan.links[key] = true
+        insert(plan.links, { id, o, 1 - d / REACH / 2 })
+      end
+    end
+  end
+  plan.n = id + 1
+  return budget - 50
+end
+
+-- what it costs when spawns close together are collected far apart in time
+local V = { {}, {}, {} } -- where on the loop each spawn is in sight, up to three times
+local function Splits(plan, loop)
+  local cx, cy, spawns, links = plan.grid.cx, plan.grid.cy, plan.spawns, plan.links
+  local V1, V2, V3 = V[1], V[2], V[3]
+  for id = 1, getn(spawns) do V1[id], V2[id], V3[id] = nil, nil, nil end
+  local n, len = getn(loop), 0
+  for i = 1, n do
+    local a, b = loop[i], loop[i == n and 1 or i + 1]
+    local ax, ay = cx[a], cy[a]
+    local dx, dy = cx[b] - ax, cy[b] - ay
+    local l = dx * dx + dy * dy
+    local list, d = Seen(plan, a, b), sqrt(l)
+    for k = 1, getn(list) do
+      local id = list[k]
+      local s = spawns[id]
+      local t = l > 0 and ((s.x - ax) * dx + (s.y - ay) * dy) / l or 0
+      if t > 1 then t = 1 elseif t < 0 then t = 0 end
+      t = len + t * d
+      if not V1[id] then V1[id] = t
+      elseif t - V1[id] >= NEAR then
+        if not V2[id] then V2[id] = t
+        elseif t - V2[id] >= NEAR then V3[id] = t end
+      end
+    end
+    len = len + d
+  end
+  local cost = 0
+  for k = 1, getn(links) do
+    local link = links[k]
+    local a, b = link[1], link[2]
+    local gap = len
+    for i = 1, 3 do
+      local p = V[i][a]
+      if not p then break end
+      for j = 1, 3 do
+        local q = V[j][b]
+        if not q then break end
+        local d = abs(p - q)
+        if len - d < d then d = len - d end
+        if d < gap then gap = d end
+      end
+    end
+    if gap > NEAR and gap < len then
+      cost = cost + link[3] * (gap < FULL and (gap - NEAR) / (FULL - NEAR) or 1)
+    end
+  end
+  plan.work = plan.work + getn(links) / 3
+  return cost * SPLIT
+end
+
+-- limit: no need to look further above this cost
+local function Cost(plan, loop, limit)
   local n, cost = getn(loop), 0
   local a, b = loop[n - 1], loop[n]
   for i = 1, n do
@@ -922,6 +1019,7 @@ local function Cost(plan, loop)
     a, b = b, c
   end
   plan.work = plan.work + n / 3
+  if not limit or cost < limit then cost = cost + Splits(plan, loop) end
   return cost
 end
 
@@ -1237,7 +1335,7 @@ local function Marks(plan, budget)
     return left
   end
   plan.seen = Count(plan, plan.loop)
-  plan.stage = "grow"
+  plan.stage, plan.n = "links", 1
   return left - 500
 end
 
@@ -1355,10 +1453,11 @@ local function Improve(plan, budget)
         if x > x0 - WIDE and x < x1 + WIDE and y > y0 - WIDE and y < y1 + WIDE then fresh[new[i]] = true end
       end
       Tidy(plan, new, seen, fresh)
-      local cost = Cost(plan, new)
       local done = plan.round <= TRY * STARTS and math.mod(plan.round, TRY) / TRY * 0.7 or plan.round / ROUNDS
       local heat = HEAT * (1 - done) + 0.02
-      if cost < plan.cost - heat * math.log(Random(plan, 10000) / 10001) then
+      local limit = plan.cost - heat * math.log(Random(plan, 10000) / 10001)
+      local cost = Cost(plan, new, limit)
+      if cost < limit then
         plan.loop, plan.cost, plan.seen = new, cost, seen
         if cost < plan.bestcost - 0.001 then
           plan.best, plan.bestcost = new, cost
@@ -1491,7 +1590,7 @@ function T.SetLeg(plan, a, b, path)
 end
 
 local STAGES = {
-  measure = Measure, connect = Connect, order = Order, legs = Legs,
+  measure = Measure, links = Links, connect = Connect, order = Order, legs = Legs,
   ready = Ready, near = Near, marks = Marks, grow = Grow, settle = Settle, uncross = Uncross,
   improve = Improve, corners = MakeCorners,
 }
