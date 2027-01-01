@@ -633,6 +633,7 @@ local SPLIT = 2           -- what it costs to pick up two close spawns far apart
 local REACH = 20          -- spawns this close belong together, in cells
 local MOST = 4            -- a spawn belongs with this many others
 local NEAR, FULL = 20, 60 -- picked up within NEAR cells of walking: free, from FULL: the full cost
+local AROUND = 3          -- a spawn only counts when the walk there is at most this many times `sight`
 local BUCKET = 8          -- spawns are looked up in squares of this many cells
 
 -- raw: every spawn { x, y }. Returns nil when there is too little to plan.
@@ -670,6 +671,69 @@ local function Ready(plan, budget)
   return budget - 100
 end
 
+-- the cells around a spawn from where it is close on foot too, or nil when
+-- that goes for all of them. A spawn below a bridge or a cliff looks close on
+-- the map, but the way there is long.
+local function Around(plan, spawn)
+  local grid, need = plan.grid, spawn.need
+  local code, w, cx, cy = grid.code, grid.w, grid.cx, grid.cy
+  local limit = floor(need * AROUND * 10)
+  local dist, done, lists = { [spawn.cell] = 0 }, {}, { [0] = { spawn.cell } }
+  for d = 0, limit do
+    local list, i = lists[d], 1
+    while list and list[i] do
+      local cell = list[i]
+      i = i + 1
+      if not done[cell] then
+        done[cell] = true
+        plan.work = plan.work + 1
+        local c = code[cell]
+        for k = 1, 8 do
+          local to, step
+          if k == 1 then to, step = cell + 1, EAST[c]
+          elseif k == 2 then to, step = cell + w, SOUTH[c]
+          elseif k == 3 then to, step = cell + w + 1, SEAST[c]
+          elseif k == 4 then to, step = cell + w - 1, SWEST[c]
+          elseif k == 5 then to = cell - 1 step = code[to] and EAST[code[to]]
+          elseif k == 6 then to = cell - w step = code[to] and SOUTH[code[to]]
+          elseif k == 7 then to = cell - w - 1 step = code[to] and SEAST[code[to]]
+          else to = cell - w + 1 step = code[to] and SWEST[code[to]] end
+          if step and step > 0 and code[to] then
+            local nd = d + step
+            if nd <= limit and (not dist[to] or nd < dist[to]) then
+              dist[to] = nd
+              if lists[nd] then insert(lists[nd], to) else lists[nd] = { to } end
+            end
+          end
+        end
+      end
+    end
+    lists[d] = nil
+  end
+  for y = math.max(0, floor(spawn.y - need)), math.min(grid.h - 1, floor(spawn.y + need) + 1) do
+    for x = math.max(0, floor(spawn.x - need)), math.min(w - 1, floor(spawn.x + need) + 1) do
+      local cell, dx, dy = y * w + x + 1, x - spawn.x, y - spawn.y
+      if code[cell] and not done[cell] and dx * dx + dy * dy <= need * need then return done end
+    end
+  end
+end
+
+-- does the line between two cells pass a spot with a short walk to the spawn?
+local function Meets(plan, s, a, b)
+  if a > b then a, b = b, a end
+  local cx, cy, w, near, need = plan.grid.cx, plan.grid.cy, plan.grid.w, s.near, s.need * s.need
+  local ax, ay = cx[a], cy[a]
+  local dx, dy = cx[b] - ax, cy[b] - ay
+  local steps = math.max(abs(dx), dy, 1)
+  for n = 0, steps do
+    local x, y = floor(ax + dx / steps * n + 0.5), floor(ay + dy / steps * n + 0.5)
+    local ex, ey = x - s.x, y - s.y
+    if ex * ex + ey * ey <= need and near[y * w + x + 1] then return true end
+  end
+  plan.work = plan.work + steps / 4
+  return false
+end
+
 local function Near(plan, budget)
   local p = plan.raw[plan.n]
   if not p then
@@ -685,6 +749,7 @@ local function Near(plan, budget)
     local dx, dy = grid.cx[spawn.cell] - spawn.x, grid.cy[spawn.cell] - spawn.y
     -- a spawn on a ledge: come as close as the ground allows
     spawn.need = math.max(plan.sight, sqrt(dx * dx + dy * dy) + 0.1)
+    spawn.near = Around(plan, spawn)
     plan.reach = math.max(plan.reach, spawn.need)
     local key = floor(spawn.y / BUCKET) * 1000 + floor(spawn.x / BUCKET)
     plan.buckets[key] = plan.buckets[key] or {}
@@ -778,7 +843,9 @@ local function Seen(plan, a, b)
           local t = len > 0 and (px * dx + py * dy) / len or 0
           if t > 1 then t = 1 elseif t < 0 then t = 0 end
           px, py = px - dx * t, py - dy * t
-          if px * px + py * py <= s.need * s.need then insert(list, bucket[i]) end
+          if px * px + py * py <= s.need * s.need and (not s.near or Meets(plan, s, a, b)) then
+            insert(list, bucket[i])
+          end
         end
       end
     end
@@ -1079,7 +1146,7 @@ local function Add(plan, loop, seen, fresh, id, must)
     px, py = s.x + px * f, s.y + py * f
     local ex, ey, gx, gy = px - ax, py - ay, px - ax - dx, py - ay - dy
     local there, back = sqrt(ex * ex + ey * ey), sqrt(gx * gx + gy * gy)
-    if d > s.need then
+    if d > s.need or s.near then
       there = math.max(there, Apart(plan, a, s.cell) - s.need)
       back = math.max(back, Apart(plan, s.cell, b) - s.need)
     end
@@ -1110,7 +1177,7 @@ local function Add(plan, loop, seen, fresh, id, must)
           local c = (y + dy) * w + x + dx + 1
           if code[c] and cx[c] == x + dx then
             local ex, ey = x + dx - s.x, y + dy - s.y
-            if ex * ex + ey * ey <= s.need * s.need then cell = c break end
+            if ex * ex + ey * ey <= s.need * s.need and (not s.near or s.near[c]) then cell = c break end
           end
         end
         local a, b = loop[pick.i], loop[pick.i == n and 1 or pick.i + 1]
@@ -1223,7 +1290,7 @@ local function Tidy(plan, loop, seen, fresh)
             local t = len > 0 and (px * dx + py * dy) / len or 0
             if t > 1 then t = 1 elseif t < 0 then t = 0 end
             px, py = px - dx * t, py - dy * t
-            if px * px + py * py <= s.need * s.need then hit = true break end
+            if px * px + py * py <= s.need * s.need and (not s.near or Meets(plan, s, c, e)) then hit = true break end
           end
           if not hit then return false end
         end
